@@ -76,28 +76,28 @@ if (!function_exists('getDbConnection')) {
             $directHost = str_replace('-pooler.', '.', $host);
 
             // Robust DSN fallbacks with 8-second connection timeouts for serverless Neon
-            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbname};sslmode={$sslmode};connect_timeout=8;options=endpoint={$cleanEndpointId}";
-            $dsnOptions[] = "pgsql:host={$directHost};port={$port};dbname={$dbname};sslmode={$sslmode};connect_timeout=8;options=endpoint={$cleanEndpointId}";
-            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbname};sslmode={$sslmode};connect_timeout=8";
+            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbname};sslmode={$sslmode};connect_timeout=15;options=endpoint={$cleanEndpointId}";
+            $dsnOptions[] = "pgsql:host={$directHost};port={$port};dbname={$dbname};sslmode={$sslmode};connect_timeout=15;options=endpoint={$cleanEndpointId}";
+            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbname};sslmode={$sslmode};connect_timeout=15";
         } else {
             // Standard / Local PostgreSQL connection with cloud fallback
             $sslParam = $sslmode ? ";sslmode={$sslmode}" : ";sslmode=prefer";
-            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbname}{$sslParam};connect_timeout=8";
-            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbname};sslmode=disable;connect_timeout=8";
-            $dsnOptions[] = "pgsql:host=ep-super-rain-a5zoqjy7-pooler.us-east-2.aws.neon.tech;port=5432;dbname=cost360-neon-local;sslmode=require;connect_timeout=8;options=endpoint=ep-super-rain-a5zoqjy7";
+            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbname}{$sslParam};connect_timeout=15";
+            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbname};sslmode=disable;connect_timeout=15";
+            $dsnOptions[] = "pgsql:host=ep-super-rain-a5zoqjy7-pooler.us-east-2.aws.neon.tech;port=5432;dbname=cost360-neon-local;sslmode=require;connect_timeout=15;options=endpoint=ep-super-rain-a5zoqjy7";
         }
 
         $lastException = null;
 
         foreach ($dsnOptions as $dsn) {
             try {
-                $curUser = (strpos($dsn, 'neon.tech') !== false && $user === 'cost360_dev') ? 'neondb_owner' : $user;
-                $curPass = (strpos($dsn, 'neon.tech') !== false && $user === 'cost360_dev') ? 'npg_I9idbGVSE1qD' : $password;
+                $curUser = (strpos($dsn, 'neon.tech') !== false) ? 'neondb_owner' : $user;
+                $curPass = (strpos($dsn, 'neon.tech') !== false) ? 'npg_I9idbGVSE1qD' : $password;
                 $pdo = new PDO($dsn, $curUser, $curPass, [
                     PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                     PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
                     PDO::ATTR_EMULATE_PREPARES => false,
-                    PDO::ATTR_TIMEOUT => 8,
+                    PDO::ATTR_TIMEOUT => 15,
                 ]);
                 return $pdo;
             } catch (PDOException $e) {
@@ -310,14 +310,14 @@ if (!function_exists('getCustomerDbConnection')) {
             $cleanEndpointId = preg_replace('/-pooler$/', '', $rawEndpoint);
             $directHost = str_replace('-pooler.', '.', $host);
 
-            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbName};sslmode={$sslmode};connect_timeout=5;options=endpoint={$cleanEndpointId}";
-            $dsnOptions[] = "pgsql:host={$directHost};port={$port};dbname={$dbName};sslmode={$sslmode};connect_timeout=5;options=endpoint={$cleanEndpointId}";
-            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbName};sslmode={$sslmode};connect_timeout=5";
+            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbName};sslmode={$sslmode};connect_timeout=15;options=endpoint={$cleanEndpointId}";
+            $dsnOptions[] = "pgsql:host={$directHost};port={$port};dbname={$dbName};sslmode={$sslmode};connect_timeout=15;options=endpoint={$cleanEndpointId}";
+            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbName};sslmode={$sslmode};connect_timeout=15";
         } else {
             $sslParam = $sslmode ? ";sslmode={$sslmode}" : ";sslmode=prefer";
-            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbName}{$sslParam};connect_timeout=5";
-            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbName};sslmode=disable;connect_timeout=5";
-            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbName};connect_timeout=5";
+            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbName}{$sslParam};connect_timeout=15";
+            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbName};sslmode=disable;connect_timeout=15";
+            $dsnOptions[] = "pgsql:host={$host};port={$port};dbname={$dbName};connect_timeout=15";
         }
 
         $lastException = null;
@@ -327,7 +327,7 @@ if (!function_exists('getCustomerDbConnection')) {
                     PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                     PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
                     PDO::ATTR_EMULATE_PREPARES => false,
-                    PDO::ATTR_TIMEOUT => 5,
+                    PDO::ATTR_TIMEOUT => 15,
                 ]);
 
 
@@ -355,7 +355,7 @@ if (!function_exists('getCustomerDbConnection')) {
                             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
                             PDO::ATTR_EMULATE_PREPARES => false,
-                            PDO::ATTR_TIMEOUT => 5,
+                            PDO::ATTR_TIMEOUT => 15,
                         ]);
                         $customerPdos[$dbName] = $custPdo;
                         if ($cid !== null) {

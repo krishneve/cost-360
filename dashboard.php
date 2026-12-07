@@ -55,6 +55,14 @@ if ($currentPage === 'users') {
             }
         }
     }
+} elseif ($currentPage === 'pl-groups') {
+    $activeMenuName = 'P&L Group Master';
+} elseif ($currentPage === 'cost-centers') {
+    $activeMenuName = 'Cost Center Master';
+} elseif ($currentPage === 'nature-of-expenses') {
+    $activeMenuName = 'Nature of Expense Master';
+} elseif ($currentPage === 'tb-mapping') {
+    $activeMenuName = 'Trial Balance Mapping';
 }
 
 /*
@@ -183,7 +191,8 @@ if (!function_exists('formatMenuRouteUrl')) {
         $parentOnlyRoutes = [
             'administration', 'admin', 'data', 'costing', 'audit', 'settings',
             'organization', 'customers', 'customer_mgmt', 'administration/subscriptions',
-            'subscriptions', 'administration/cma', 'cma', 'cma/user-management', 'cma_user_mgmt'
+            'subscriptions', 'administration/cma', 'cma', 'cma/user-management', 'cma_user_mgmt',
+            'master-management', 'masters'
         ];
         if (in_array(rtrim($lower, '/'), $parentOnlyRoutes)) {
             return 'javascript:void(0);';
@@ -236,6 +245,14 @@ if (!function_exists('formatMenuRouteUrl')) {
             'cost-reco.php'                          => 'quantity-reco.php',
             'cost_reco'                              => 'quantity-reco.php',
             'cost-reconciliation'                    => 'quantity-reco.php',
+            'master-management/pl-groups'            => 'pl-groups.php',
+            'master-management/cost-centers'         => 'cost-centers.php',
+            'master-management/nature-of-expenses'   => 'nature-of-expenses.php',
+            'master-management/tb-mapping'           => 'tb-mapping.php',
+            'pl-groups'                              => 'pl-groups.php',
+            'cost-centers'                           => 'cost-centers.php',
+            'nature-of-expenses'                     => 'nature-of-expenses.php',
+            'tb-mapping'                             => 'tb-mapping.php',
         ];
 
         if (isset($routeMap[$lower])) {
@@ -1367,6 +1384,14 @@ if (!function_exists('formatMenuRouteUrl')) {
                       } elseif ($currentPage === 'customer-subscriptions' && strpos($nodeRoute, 'subscriptions/customers') !== false) {
                           $isActive = true;
                       } elseif ($currentPage === 'dashboard' && $menuCode === 'DASHBOARD') {
+                          $isActive = true;
+                      } elseif ($currentPage === 'pl-groups' && ($menuCode === 'PL_GROUP_MASTER' || strpos($nodeRoute, 'pl-groups') !== false)) {
+                          $isActive = true;
+                      } elseif ($currentPage === 'cost-centers' && ($menuCode === 'COST_CENTER_MASTER' || strpos($nodeRoute, 'cost-centers') !== false)) {
+                          $isActive = true;
+                      } elseif ($currentPage === 'nature-of-expenses' && ($menuCode === 'NATURE_OF_EXPENSE_MASTER' || strpos($nodeRoute, 'nature-of-expenses') !== false)) {
+                          $isActive = true;
+                      } elseif ($currentPage === 'tb-mapping' && ($menuCode === 'TB_MAPPING_MASTER' || strpos($nodeRoute, 'tb-mapping') !== false)) {
                           $isActive = true;
                       }
                   }
@@ -3698,6 +3723,18 @@ if (!function_exists('formatMenuRouteUrl')) {
             </div>
           </div>
         </div>
+
+      <?php elseif ($currentPage === 'pl-groups' || $currentPage === 'cost-centers' || $currentPage === 'nature-of-expenses'): ?>
+        <!-- ============================================================
+             MASTER MANAGEMENT SPREADSHEET WORKSPACE (PHASE 2)
+             ============================================================ -->
+        <?php include __DIR__ . '/views/master_spreadsheet_view.php'; ?>
+
+      <?php elseif ($currentPage === 'tb-mapping'): ?>
+        <!-- ============================================================
+             TRIAL BALANCE MAPPING INTEGRATION WORKSPACE (PHASE 2)
+             ============================================================ -->
+        <?php include __DIR__ . '/views/tb_mapping_view.php'; ?>
 
       <?php elseif ($currentPage === 'masters'): ?>
         <!-- ============================================================
