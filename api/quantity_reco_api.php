@@ -49,6 +49,9 @@ if (!$hasAccess) {
 
 $pdo = getDbConnection();
 $action = trim((string)($_REQUEST['action'] ?? ''));
+$rawInput = file_get_contents('php://input');
+$jsonPayload = (!empty($rawInput) && ($rawInput[0] === '{' || $rawInput[0] === '[')) ? json_decode($rawInput, true) : null;
+$action = trim((string)($_REQUEST['action'] ?? ($jsonPayload['action'] ?? '')));
 
 try {
     switch ($action) {
@@ -442,10 +445,123 @@ try {
             echo json_encode(array_merge(['ok' => true], $recoRes));
             break;
 
+        // =====================================================================
+        // 14. Phase 3.4: Individual Entry-Level Cost Centre Allocations
+        // =====================================================================
+        case 'get_entry_allocation':
+            $sourceTxnId = (int)($_REQUEST['source_txn_id'] ?? 0);
+            if ($sourceTxnId <= 0) {
+                echo json_encode(['ok' => false, 'error' => 'Valid source_txn_id is required.']);
+                exit;
+            }
+
+            $res = getEntryAllocations($pdo, $sourceTxnId);
+            if (!$res['ok']) {
+                http_response_code(404);
+            }
+            echo json_encode($res);
+            break;
+
+        case 'save_entry_allocation':
+            if (!canManageQuantityRecoRules($userId)) {
+                http_response_code(403);
+                echo json_encode(['ok' => false, 'error' => 'Access denied: You do not have permission to configure Cost Centre allocations.']);
+                exit;
+            }
+
+            $payload = json_decode(file_get_contents('php://input'), true) ?: $_POST;
+            $sourceTxnId = (int)($payload['source_txn_id'] ?? $_REQUEST['source_txn_id'] ?? 0);
+            $splits = (array)($payload['splits'] ?? []);
+            if (empty($splits) && !empty($payload['splits_json'])) {
+                $splits = is_string($payload['splits_json']) ? (json_decode($payload['splits_json'], true) ?: []) : (array)$payload['splits_json'];
+            }
+            $notes = trim((string)($payload['notes'] ?? ''));
+
+            if ($sourceTxnId <= 0) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'Source Transaction ID is required.']);
+                exit;
+            }
+            if (empty($splits)) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'At least one Cost Centre allocation split must be provided.']);
+                exit;
+            }
+
+            $saveRes = saveEntryAllocations($pdo, $sourceTxnId, $splits, $userId, $notes);
+
+            // Automatically regenerate the Quantity Reco run for this plant and period so matrix updates immediately
+            $regenRes = generateQuantityReco($pdo, (int)$saveRes['plant_id'], (int)$saveRes['period_id'], $userId);
+
+            echo json_encode([
+                'ok'            => true,
+                'message'       => 'Individual entry allocation saved successfully and matrix regenerated.',
+                'source_txn_id' => $sourceTxnId,
+                'splits_count'  => $saveRes['splits_count'],
+                'allocations'   => $saveRes['allocations'],
+                'run_id'        => $regenRes['run_id'] ?? null
+            ]);
+            break;
+
+        case 'delete_entry_allocation':
+            if (!canManageQuantityRecoRules($userId)) {
+                http_response_code(403);
+                echo json_encode(['ok' => false, 'error' => 'Access denied: You do not have permission to delete Cost Centre allocations.']);
+                exit;
+            }
+
+            $payload = json_decode(file_get_contents('php://input'), true) ?: $_POST;
+            $sourceTxnId = (int)($payload['source_txn_id'] ?? $_REQUEST['source_txn_id'] ?? 0);
+
+            if ($sourceTxnId <= 0) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'Source Transaction ID is required.']);
+                exit;
+            }
+
+            $txnStmt = $pdo->prepare("SELECT plant_id, period_id FROM public.quantity_reco_source_transactions WHERE source_txn_id = ?");
+            $txnStmt->execute([$sourceTxnId]);
+            $txn = $txnStmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$txn) {
+                http_response_code(404);
+                echo json_encode(['ok' => false, 'error' => "Source transaction #{$sourceTxnId} not found."]);
+                exit;
+            }
+
+            $delSuccess = deleteEntryAllocations($pdo, $sourceTxnId, $userId);
+
+            // Automatically regenerate Quantity Reco run so the entry reverts to automatic rules
+            $regenRes = generateQuantityReco($pdo, (int)$txn['plant_id'], (int)$txn['period_id'], $userId);
+
+            echo json_encode([
+                'ok'            => true,
+                'message'       => 'Individual allocation removed. Entry reverted to standard automated allocation rules.',
+                'source_txn_id' => $sourceTxnId,
+                'run_id'        => $regenRes['run_id'] ?? null
+            ]);
+            break;
+
+        case 'get_entry_allocation_history':
+            $sourceTxnId = (int)($_REQUEST['source_txn_id'] ?? 0);
+            if ($sourceTxnId <= 0) {
+                echo json_encode(['ok' => false, 'error' => 'Source Transaction ID is required.']);
+                exit;
+            }
+
+            $history = getEntryAllocationHistory($pdo, $sourceTxnId);
+            echo json_encode([
+                'ok'            => true,
+                'source_txn_id' => $sourceTxnId,
+                'count'         => count($history),
+                'history'       => $history
+            ]);
+            break;
+
         default:
             echo json_encode([
                 'ok' => false,
-                'error' => "Unrecognized action '{$action}'. Supported actions: get_cost_centres, save_cost_centre, get_mappings, save_mapping, delete_mapping, get_allocation_rules, save_allocation_rule, delete_allocation_rule, generate, get_reco, get_exceptions, trace_source, import_source_records, import_plant_excel, sync_tb, reconcile_excel."
+                'error' => "Unrecognized action '{$action}'. Supported actions: get_cost_centres, save_cost_centre, get_mappings, save_mapping, delete_mapping, get_allocation_rules, save_allocation_rule, delete_allocation_rule, generate, get_reco, get_exceptions, trace_source, import_source_records, import_plant_excel, sync_tb, reconcile_excel, get_entry_allocation, save_entry_allocation, delete_entry_allocation, get_entry_allocation_history."
             ]);
             break;
     }

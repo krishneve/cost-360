@@ -27,11 +27,9 @@ if (!function_exists('loadEnv')) {
                     $value = substr($value, 1, -1);
                 }
 
-                if (empty($_SERVER[$name]) || empty($_ENV[$name]) || !getenv($name)) {
-                    putenv("{$name}={$value}");
-                    $_ENV[$name] = $value;
-                    $_SERVER[$name] = $value;
-                }
+                putenv("{$name}={$value}");
+                $_ENV[$name] = $value;
+                $_SERVER[$name] = $value;
             }
         }
     }
@@ -59,12 +57,12 @@ if (!function_exists('getDbConnection')) {
             }
         }
 
-        $host = getenv('PGHOST') ?: getenv('DB_HOST') ?: 'ep-super-rain-a5zoqjy7-pooler.us-east-2.aws.neon.tech';
-        $port = getenv('PGPORT') ?: getenv('DB_PORT') ?: '5432';
-        $dbname = getenv('PGDATABASE') ?: getenv('DB_NAME') ?: 'code-360-v1';
-        $user = getenv('PGUSER') ?: getenv('DB_USER') ?: 'neondb_owner';
-        $password = getenv('PGPASSWORD') ?: getenv('DB_PASSWORD') ?: '';
-        $sslmode = getenv('PGSSLMODE') ?: getenv('DB_SSLMODE') ?: null;
+        $host = $_ENV['DB_HOST'] ?? $_SERVER['DB_HOST'] ?? getenv('DB_HOST') ?: (getenv('PGHOST') ?: 'localhost');
+        $port = $_ENV['DB_PORT'] ?? $_SERVER['DB_PORT'] ?? getenv('DB_PORT') ?: (getenv('PGPORT') ?: '5432');
+        $dbname = $_ENV['DB_NAME'] ?? $_SERVER['DB_NAME'] ?? getenv('DB_NAME') ?: (getenv('PGDATABASE') ?: 'cost360-neon-local');
+        $user = $_ENV['DB_USER'] ?? $_SERVER['DB_USER'] ?? getenv('DB_USER') ?: (getenv('PGUSER') ?: 'postgres');
+        $password = $_ENV['DB_PASSWORD'] ?? $_SERVER['DB_PASSWORD'] ?? getenv('DB_PASSWORD') ?: (getenv('PGPASSWORD') ?: '');
+        $sslmode = $_ENV['DB_SSLMODE'] ?? $_SERVER['DB_SSLMODE'] ?? getenv('DB_SSLMODE') ?: (getenv('PGSSLMODE') ?: null);
 
         $dsnOptions = [];
         $isNeon = (strpos($host, 'neon.tech') !== false);

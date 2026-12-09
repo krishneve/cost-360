@@ -3622,14 +3622,14 @@ if (!function_exists('formatMenuRouteUrl')) {
                 <h3 id="qrTraceModalTitle" class="cost360-modal-title" style="margin: 0; font-size: 1.15rem; color: var(--c360-navy-deep);">Source Traceability</h3>
                 <div id="qrTraceModalSubtitle" style="font-size: 0.8rem; color: var(--c360-text-secondary); margin-top: 2px;">Contributing source records</div>
               </div>
-              <button type="button" class="cost360-modal-close qr-modal-close-trigger">&times;</button>
+              <button type="button" class="cost360-modal-close qr-modal-close-trigger" onclick="if(window.closeAllModals){closeAllModals();}else{this.closest('.cost360-modal-overlay').style.display='none';}">&times;</button>
             </div>
             <div id="qrTraceModalBody" class="cost360-modal-body" style="padding: 1.5rem; overflow-y: auto; flex: 1;">
               <!-- Dynamic Trace Content -->
             </div>
             <div class="cost360-modal-footer" style="background: #F8FAFC; padding: 0.85rem 1.5rem; border-top: 1px solid var(--c360-border); display: flex; justify-content: space-between; align-items: center;">
               <span style="font-size: 0.78rem; color: var(--c360-text-muted);">Audit Trail Reference ID: <code id="qrAuditRefId">CMA-AUDIT-TRACE</code></span>
-              <button type="button" class="btn-secondary qr-modal-close-trigger">Close</button>
+              <button type="button" class="btn-secondary qr-modal-close-trigger" onclick="if(window.closeAllModals){closeAllModals();}else{this.closest('.cost360-modal-overlay').style.display='none';}">Close</button>
             </div>
           </div>
         </div>
@@ -3644,13 +3644,13 @@ if (!function_exists('formatMenuRouteUrl')) {
                 </h3>
                 <div style="font-size: 0.8rem; color: #B45309; margin-top: 2px;">Transactions requiring Cost Basis mapping or Cost Centre resolution</div>
               </div>
-              <button type="button" class="cost360-modal-close qr-modal-close-trigger" style="color: #92400E;">&times;</button>
+              <button type="button" class="cost360-modal-close qr-modal-close-trigger" style="color: #92400E;" onclick="if(window.closeAllModals){closeAllModals();}else{this.closest('.cost360-modal-overlay').style.display='none';}">&times;</button>
             </div>
             <div id="qrExceptionsModalBody" class="cost360-modal-body" style="padding: 1.5rem; overflow-y: auto; flex: 1;">
               <!-- Dynamic Exceptions Content -->
             </div>
             <div class="cost360-modal-footer" style="background: #F8FAFC; padding: 0.85rem 1.5rem; border-top: 1px solid var(--c360-border); display: flex; justify-content: flex-end;">
-              <button type="button" class="btn-secondary qr-modal-close-trigger">Close</button>
+              <button type="button" class="btn-secondary qr-modal-close-trigger" onclick="if(window.closeAllModals){closeAllModals();}else{this.closest('.cost360-modal-overlay').style.display='none';}">Close</button>
             </div>
           </div>
         </div>
@@ -3668,14 +3668,14 @@ if (!function_exists('formatMenuRouteUrl')) {
                   Cell-by-cell 7-Level comparison between Cost360 generated matrix and authoritative <code>plant.xlsx</code>
                 </div>
               </div>
-              <button type="button" class="cost360-modal-close qr-modal-close-trigger" style="color: #166534;">&times;</button>
+              <button type="button" class="cost360-modal-close qr-modal-close-trigger" style="color: #166534;" onclick="if(window.closeAllModals){closeAllModals();}else{this.closest('.cost360-modal-overlay').style.display='none';}">&times;</button>
             </div>
             <div id="qrReconcileModalBody" class="cost360-modal-body" style="padding: 1.5rem; overflow-y: auto; flex: 1;">
               <!-- Dynamic Reconciliation Content -->
             </div>
             <div class="cost360-modal-footer" style="background: #F8FAFC; padding: 0.85rem 1.5rem; border-top: 1px solid var(--c360-border); display: flex; justify-content: space-between; align-items: center;">
               <span style="font-size: 0.78rem; color: var(--c360-text-muted);">Reference: <code>plant.xlsx (Sheet: Plant)</code></span>
-              <button type="button" class="btn-secondary qr-modal-close-trigger">Close</button>
+              <button type="button" class="btn-secondary qr-modal-close-trigger" onclick="if(window.closeAllModals){closeAllModals();}else{this.closest('.cost360-modal-overlay').style.display='none';}">Close</button>
             </div>
           </div>
         </div>
@@ -3688,13 +3688,13 @@ if (!function_exists('formatMenuRouteUrl')) {
                 <h3 class="cost360-modal-title" style="margin: 0; font-size: 1.15rem; color: var(--c360-navy-deep);">Cost Basis Mappings Configuration</h3>
                 <div style="font-size: 0.8rem; color: var(--c360-text-secondary); margin-top: 2px;">Map incoming source Cost Basis aliases to Plant Cost Centres</div>
               </div>
-              <button type="button" class="cost360-modal-close qr-modal-close-trigger">&times;</button>
+              <button type="button" class="cost360-modal-close qr-modal-close-trigger" onclick="if(window.closeAllModals){closeAllModals();}else{this.closest('.cost360-modal-overlay').style.display='none';}">&times;</button>
             </div>
             <div id="qrMappingsModalBody" class="cost360-modal-body" style="padding: 1.5rem; overflow-y: auto; flex: 1;">
               <!-- Dynamic Mappings Content -->
             </div>
             <div class="cost360-modal-footer" style="background: #F8FAFC; padding: 0.85rem 1.5rem; border-top: 1px solid var(--c360-border); display: flex; justify-content: flex-end;">
-              <button type="button" class="btn-secondary qr-modal-close-trigger">Close</button>
+              <button type="button" class="btn-secondary qr-modal-close-trigger" onclick="if(window.closeAllModals){closeAllModals();}else{this.closest('.cost360-modal-overlay').style.display='none';}">Close</button>
             </div>
           </div>
         </div>
@@ -3712,14 +3712,48 @@ if (!function_exists('formatMenuRouteUrl')) {
                   Configure multi-Cost Centre ratio splits (QC, Repairs, POH, etc.) and driver-based allocations (Salary &rarr; PF)
                 </div>
               </div>
-              <button type="button" class="cost360-modal-close qr-modal-close-trigger" style="color: #5B21B6;">&times;</button>
+              <button type="button" class="cost360-modal-close qr-modal-close-trigger" style="color: #5B21B6;" onclick="if(window.closeAllModals){closeAllModals();}else{this.closest('.cost360-modal-overlay').style.display='none';}">&times;</button>
             </div>
             <div id="qrAllocRulesModalBody" class="cost360-modal-body" style="padding: 1.5rem; overflow-y: auto; flex: 1;">
               <!-- Dynamic Allocation Rules Content -->
             </div>
             <div class="cost360-modal-footer" style="background: #F8FAFC; padding: 0.85rem 1.5rem; border-top: 1px solid var(--c360-border); display: flex; justify-content: space-between; align-items: center;">
               <span style="font-size: 0.78rem; color: var(--c360-text-muted);">Configurable engine &bull; Zero hardcoded splits &bull; Audit trail tracked</span>
-              <button type="button" class="btn-secondary qr-modal-close-trigger">Close</button>
+              <button type="button" class="btn-secondary qr-modal-close-trigger" onclick="if(window.closeAllModals){closeAllModals();}else{this.closest('.cost360-modal-overlay').style.display='none';}">Close</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- MODAL 6: INDIVIDUAL ENTRY-LEVEL COST CENTRE ALLOCATION (PHASE 3.4) -->
+        <div id="qrEntryAllocModal" class="cost360-modal-overlay" style="display: none; position: fixed; inset: 0; background: rgba(2, 30, 59, 0.65); backdrop-filter: blur(4px); z-index: 1250; justify-content: center; align-items: center; padding: 1.5rem;">
+          <div class="cost360-modal" style="background: #fff; width: 100%; max-width: 960px; max-height: 88vh; border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 16px 40px rgba(0,0,0,0.3);">
+            <div class="cost360-modal-header" style="background: #F0FDF4; padding: 1.15rem 1.5rem; border-bottom: 1px solid #BBF7D0; display: flex; justify-content: space-between; align-items: center;">
+              <div>
+                <h3 class="cost360-modal-title" style="margin: 0; font-size: 1.15rem; color: #166534; display: flex; align-items: center; gap: 0.5rem;">
+                  <span>⚙️ Configure Entry Cost Centre Allocation</span>
+                  <span id="qrEntryAllocStatusBadge" class="qr-badge-pill" style="background: #DCFCE7; color: #166534; border: 1px solid #86EFAC; font-size: 0.72rem; padding: 2px 7px;">CUSTOM ALLOCATION</span>
+                </h3>
+                <div style="font-size: 0.8rem; color: #15803D; margin-top: 2px;">
+                  Set explicit Cost Centre percentages for this individual transaction. Overrides automatic rules for this entry.
+                </div>
+              </div>
+              <button type="button" class="cost360-modal-close qr-modal-close-trigger" style="color: #166534;" onclick="if(window.closeAllModals){closeAllModals();}else{this.closest('.cost360-modal-overlay').style.display='none';}">&times;</button>
+            </div>
+            <div id="qrEntryAllocModalBody" class="cost360-modal-body" style="padding: 1.5rem; overflow-y: auto; flex: 1;">
+              <!-- Dynamic Entry Allocation Content -->
+            </div>
+            <div class="cost360-modal-footer" style="background: #F8FAFC; padding: 0.85rem 1.5rem; border-top: 1px solid var(--c360-border); display: flex; justify-content: space-between; align-items: center;">
+              <div>
+                <button type="button" id="qrEntryAllocDeleteBtn" class="btn-secondary" style="display:none; color: #DC2626; border-color: #FCA5A5; font-size: 0.8rem; padding: 0.4rem 0.85rem;" title="Remove individual allocation and revert back to automated rules">
+                  🗑️ Reset to Automatic Rules
+                </button>
+              </div>
+              <div style="display: flex; gap: 0.5rem; align-items: center;">
+                <button type="button" class="btn-secondary qr-modal-close-trigger" onclick="if(window.closeAllModals){closeAllModals();}else{this.closest('.cost360-modal-overlay').style.display='none';}">Cancel</button>
+                <button type="button" id="qrEntryAllocSaveBtn" class="btn-primary" style="background: #16A34A; border-color: #15803D; font-weight: 700; padding: 0.45rem 1.35rem;" disabled>
+                  💾 Save Allocation
+                </button>
+              </div>
             </div>
           </div>
         </div>

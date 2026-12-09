@@ -690,6 +690,418 @@ function seedPlantReferenceAllocationRules(PDO $pdo, int $plantId, ?int $userId 
     ], $userId);
 }
 
+// =====================================================================
+// PHASE 3.4: INDIVIDUAL ENTRY-LEVEL COST CENTRE ALLOCATIONS
+// =====================================================================
+
+/**
+ * Retrieves individual entry-level Cost Centre allocations and metadata for a source transaction.
+ *
+ * @param PDO $pdo
+ * @param int $sourceTxnId
+ * @return array
+ */
+function getEntryAllocations(PDO $pdo, int $sourceTxnId): array {
+    if ($sourceTxnId <= 0) {
+        return ['ok' => false, 'error' => 'Invalid Source Transaction ID.'];
+    }
+
+    $txnStmt = $pdo->prepare("
+        SELECT st.source_txn_id, st.plant_id, st.period_id, st.period_code, st.source,
+               st.account_code, st.item_code, st.description, st.amount,
+               st.cost_basis, st.pnl_classification, st.nature,
+               st.source_file, st.source_row_ref,
+               p.plant_code, p.plant_name,
+               pr.period_name
+        FROM public.quantity_reco_source_transactions st
+        JOIN public.plants p ON st.plant_id = p.plant_id
+        LEFT JOIN public.periods pr ON st.period_id = pr.period_id
+        WHERE st.source_txn_id = ?
+        LIMIT 1
+    ");
+    $txnStmt->execute([$sourceTxnId]);
+    $txn = $txnStmt->fetch(PDO::FETCH_ASSOC);
+
+    if (!$txn) {
+        return ['ok' => false, 'error' => "Source transaction #{$sourceTxnId} not found."];
+    }
+
+    $txn['account_name'] = $txn['description'] ?? '';
+    $txn['closing_amount'] = (float)($txn['amount'] ?? 0.0);
+
+    $plantId = (int)$txn['plant_id'];
+
+    // Fetch active plant cost centres for the editor dropdown
+    $costCentres = getPlantCostCentres($pdo, $plantId, true);
+    $costCentres = array_map(function($cc) {
+        $cid = (int)($cc['id'] ?? $cc['cost_centre_id'] ?? 0);
+        $cc['id'] = $cid;
+        $cc['cost_centre_id'] = $cid;
+        $cc['cost_center_id'] = $cid;
+        return $cc;
+    }, $costCentres);
+
+    // Fetch saved allocations for this source transaction
+    $allocStmt = $pdo->prepare("
+        SELECT ea.entry_alloc_id, ea.source_txn_id, ea.target_cost_centre_id,
+               ea.allocation_percentage, ea.allocation_ratio, ea.allocated_amount,
+               ea.notes, ea.is_active, ea.created_at, ea.created_by, ea.updated_at, ea.updated_by,
+               c.cost_center_code, c.cost_center_name, c.department, c.is_active AS cost_centre_is_active,
+               u.username AS creator_username
+        FROM public.quantity_reco_entry_allocations ea
+        JOIN public.cost_center_master c ON ea.target_cost_centre_id = c.id
+        LEFT JOIN public.users u ON ea.created_by = u.user_id
+        WHERE ea.source_txn_id = ?
+        ORDER BY ea.entry_alloc_id ASC
+    ");
+    $allocStmt->execute([$sourceTxnId]);
+    $allocations = $allocStmt->fetchAll(PDO::FETCH_ASSOC);
+
+    return [
+        'ok'           => true,
+        'transaction'  => $txn,
+        'cost_centres' => $costCentres,
+        'allocations'  => array_map(function($a) {
+            return [
+                'entry_alloc_id'        => (int)$a['entry_alloc_id'],
+                'target_cost_centre_id' => (int)$a['target_cost_centre_id'],
+                'cost_centre_id'        => (int)$a['target_cost_centre_id'],
+                'cost_center_code'      => $a['cost_center_code'],
+                'cost_center_name'      => $a['cost_center_name'],
+                'department'            => $a['department'] ?? '',
+                'allocation_percentage' => (float)$a['allocation_percentage'],
+                'allocation_ratio'      => (float)$a['allocation_ratio'],
+                'allocated_amount'      => (float)$a['allocated_amount'],
+                'notes'                 => $a['notes'] ?? '',
+                'is_active'             => (bool)$a['is_active'],
+                'cost_centre_is_active' => (bool)$a['cost_centre_is_active'],
+                'created_at'            => $a['created_at'],
+                'creator_username'      => $a['creator_username'] ?? 'User'
+            ];
+        }, $allocations),
+        'has_custom_allocation' => !empty($allocations)
+    ];
+}
+
+/**
+ * Saves or updates individual entry-level Cost Centre allocations for a source transaction.
+ *
+ * @param PDO         $pdo
+ * @param int         $sourceTxnId
+ * @param array       $splits Array of ['target_cost_centre_id' => int, 'percentage' => float]
+ * @param int|null    $userId
+ * @param string|null $notes
+ * @return array
+ */
+function saveEntryAllocations(PDO $pdo, int $sourceTxnId, array $splits, ?int $userId = null, ?string $notes = null): array {
+    if ($sourceTxnId <= 0) {
+        throw new InvalidArgumentException("Invalid Source Transaction ID.");
+    }
+    if (empty($splits)) {
+        throw new InvalidArgumentException("At least one Cost Centre allocation split must be provided.");
+    }
+
+    // 1. Fetch source transaction
+    $txnStmt = $pdo->prepare("
+        SELECT source_txn_id, plant_id, period_id, amount, account_code, description, source_file, source_row_ref
+        FROM public.quantity_reco_source_transactions
+        WHERE source_txn_id = ?
+        LIMIT 1
+    ");
+    $txnStmt->execute([$sourceTxnId]);
+    $txn = $txnStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$txn) {
+        throw new InvalidArgumentException("Source transaction #{$sourceTxnId} not found in database.");
+    }
+
+    $plantId = (int)$txn['plant_id'];
+    $periodId = (int)$txn['period_id'];
+    $sourceAmount = (float)$txn['amount'];
+
+    // 2. Fetch active plant Cost Centres and build lookup
+    $costCentres = getPlantCostCentres($pdo, $plantId, true);
+    $activeCcIds = [];
+    $ccById = [];
+    foreach ($costCentres as $cc) {
+        $cid = (int)$cc['id'];
+        $activeCcIds[$cid] = true;
+        $ccById[$cid] = $cc;
+    }
+
+    // 3. Validate splits
+    $seenCcs = [];
+    $totalPct = 0.0;
+    $sanitizedSplits = [];
+
+    foreach ($splits as $sp) {
+        $ccId = (int)($sp['target_cost_centre_id'] ?? $sp['cost_centre_id'] ?? 0);
+        $pct = (float)($sp['percentage'] ?? $sp['allocation_percentage'] ?? 0.0);
+
+        if ($ccId <= 0) {
+            throw new InvalidArgumentException("A valid Cost Centre must be selected for every allocation row.");
+        }
+        if (!isset($activeCcIds[$ccId])) {
+            throw new InvalidArgumentException("Cost Centre ID {$ccId} is either inactive or does not belong to Plant ID {$plantId}.");
+        }
+        if (isset($seenCcs[$ccId])) {
+            throw new InvalidArgumentException("Duplicate Cost Centre '{$ccById[$ccId]['cost_center_name']}' is not allowed in an allocation configuration.");
+        }
+        if ($pct <= 0.0) {
+            throw new InvalidArgumentException("Allocation percentages must be greater than 0%.");
+        }
+
+        $seenCcs[$ccId] = true;
+        $totalPct += $pct;
+        $sanitizedSplits[] = [
+            'cc_id'      => $ccId,
+            'percentage' => round($pct, 4),
+            'ratio'      => round($pct / 100.0, 10)
+        ];
+    }
+
+    // Validate 100% sum (allow precision tolerance 0.005%)
+    if (abs($totalPct - 100.0) > 0.005) {
+        throw new InvalidArgumentException("Total allocation percentage must equal exactly 100.00% (currently sums to " . round($totalPct, 4) . "%).");
+    }
+
+    // Normalize ratios so they sum to exactly 1.0000000000
+    $ratioSum = 0.0;
+    foreach ($sanitizedSplits as $s) {
+        $ratioSum += $s['ratio'];
+    }
+    if (abs($ratioSum - 1.0) > 0.00001 && $ratioSum > 0) {
+        foreach ($sanitizedSplits as &$s) {
+            $s['ratio'] = $s['ratio'] / $ratioSum;
+        }
+        unset($s);
+    }
+
+    // Calculate currency amounts with residual adjustment
+    $allocSum = 0.0;
+    $maxAbsVal = -1.0;
+    $maxIdx = 0;
+    foreach ($sanitizedSplits as $idx => &$s) {
+        $amt = round($sourceAmount * $s['ratio'], 2);
+        $s['amount'] = $amt;
+        $allocSum += $amt;
+        if (abs($amt) > $maxAbsVal) {
+            $maxAbsVal = abs($amt);
+            $maxIdx = $idx;
+        }
+    }
+    unset($s);
+
+    $residual = round($sourceAmount - $allocSum, 2);
+    if (abs($residual) > 0 && abs($residual) <= 0.05) {
+        $sanitizedSplits[$maxIdx]['amount'] = round($sanitizedSplits[$maxIdx]['amount'] + $residual, 2);
+    }
+
+    $pdo->beginTransaction();
+    try {
+        // Fetch previous for audit
+        $prevStmt = $pdo->prepare("SELECT target_cost_centre_id, allocation_percentage, allocated_amount FROM public.quantity_reco_entry_allocations WHERE source_txn_id = ?");
+        $prevStmt->execute([$sourceTxnId]);
+        $prevAllocs = $prevStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        // Delete existing configurations for this source transaction
+        $delStmt = $pdo->prepare("DELETE FROM public.quantity_reco_entry_allocations WHERE source_txn_id = ?");
+        $delStmt->execute([$sourceTxnId]);
+
+        // Insert new configurations
+        $insStmt = $pdo->prepare("
+            INSERT INTO public.quantity_reco_entry_allocations (
+                plant_id, period_id, source_txn_id, target_cost_centre_id,
+                allocation_percentage, allocation_ratio, allocated_amount,
+                notes, is_active, created_at, created_by, updated_at, updated_by
+            ) VALUES (
+                :plant_id, :period_id, :source_txn_id, :target_cost_centre_id,
+                :allocation_percentage, :allocation_ratio, :allocated_amount,
+                :notes, TRUE, CURRENT_TIMESTAMP, :created_by, CURRENT_TIMESTAMP, :updated_by
+            )
+        ");
+
+        foreach ($sanitizedSplits as $sp) {
+            $insStmt->execute([
+                ':plant_id'              => $plantId,
+                ':period_id'             => $periodId,
+                ':source_txn_id'         => $sourceTxnId,
+                ':target_cost_centre_id' => $sp['cc_id'],
+                ':allocation_percentage' => $sp['percentage'],
+                ':allocation_ratio'      => $sp['ratio'],
+                ':allocated_amount'      => $sp['amount'],
+                ':notes'                 => $notes,
+                ':created_by'            => $userId,
+                ':updated_by'            => $userId
+            ]);
+        }
+
+        // Audit Logging
+        $auditDetails = [
+            'source_txn_id'   => $sourceTxnId,
+            'account_code'    => $txn['account_code'],
+            'description'     => $txn['description'],
+            'source_amount'   => $sourceAmount,
+            'plant_id'        => $plantId,
+            'period_id'       => $periodId,
+            'previous_splits' => $prevAllocs,
+            'new_splits'      => $sanitizedSplits,
+            'notes'           => $notes
+        ];
+
+        try {
+            $uName = 'User';
+            if ($userId) {
+                $uStmt = $pdo->prepare("SELECT username FROM public.users WHERE user_id = ? LIMIT 1");
+                $uStmt->execute([$userId]);
+                $uName = $uStmt->fetchColumn() ?: 'User';
+            }
+            $aStmt = $pdo->prepare("
+                INSERT INTO public.audit_logs (
+                    user_id, username, action, module, entity_type, entity_id,
+                    file_name, timestamp, status, details
+                ) VALUES (
+                    ?, ?, 'ENTRY_ALLOCATION_CONFIGURED', 'QUANTITY_RECO', 'SOURCE_TRANSACTION', ?,
+                    ?, CURRENT_TIMESTAMP, 'Success', ?::jsonb
+                )
+            ");
+            $aStmt->execute([
+                $userId,
+                $uName,
+                $sourceTxnId,
+                $txn['source_file'] ?? 'plant.xlsx',
+                json_encode($auditDetails)
+            ]);
+        } catch (Throwable $ignore) {}
+
+        try {
+            $alStmt = $pdo->prepare("
+                INSERT INTO public.audit_log (
+                    user_id, entity_name, entity_id, action, old_value, new_value, timestamp
+                ) VALUES (
+                    ?, 'quantity_reco_entry_allocations', ?, 'UPDATE_ENTRY_ALLOCATION', ?, ?, CURRENT_TIMESTAMP
+                )
+            ");
+            $alStmt->execute([
+                $userId,
+                $sourceTxnId,
+                json_encode($prevAllocs),
+                json_encode($sanitizedSplits)
+            ]);
+        } catch (Throwable $ignore) {}
+
+        $pdo->commit();
+
+        return [
+            'ok'            => true,
+            'source_txn_id' => $sourceTxnId,
+            'plant_id'      => $plantId,
+            'period_id'     => $periodId,
+            'splits_count'  => count($sanitizedSplits),
+            'total_pct'     => 100.0,
+            'allocations'   => $sanitizedSplits
+        ];
+
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
+    }
+}
+
+/**
+ * Deletes individual entry-level Cost Centre allocations for a source transaction,
+ * reverting the transaction back to standard automated precedence rules.
+ *
+ * @param PDO      $pdo
+ * @param int      $sourceTxnId
+ * @param int|null $userId
+ * @return bool
+ */
+function deleteEntryAllocations(PDO $pdo, int $sourceTxnId, ?int $userId = null): bool {
+    if ($sourceTxnId <= 0) {
+        return false;
+    }
+
+    $txnStmt = $pdo->prepare("SELECT source_txn_id, plant_id, period_id, account_code, description FROM public.quantity_reco_source_transactions WHERE source_txn_id = ?");
+    $txnStmt->execute([$sourceTxnId]);
+    $txn = $txnStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$txn) {
+        return false;
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $prevStmt = $pdo->prepare("SELECT target_cost_centre_id, allocation_percentage, allocated_amount FROM public.quantity_reco_entry_allocations WHERE source_txn_id = ?");
+        $prevStmt->execute([$sourceTxnId]);
+        $prev = $prevStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $delStmt = $pdo->prepare("DELETE FROM public.quantity_reco_entry_allocations WHERE source_txn_id = ?");
+        $delStmt->execute([$sourceTxnId]);
+
+        // Audit Log
+        try {
+            $uName = 'User';
+            if ($userId) {
+                $uStmt = $pdo->prepare("SELECT username FROM public.users WHERE user_id = ? LIMIT 1");
+                $uStmt->execute([$userId]);
+                $uName = $uStmt->fetchColumn() ?: 'User';
+            }
+            $aStmt = $pdo->prepare("
+                INSERT INTO public.audit_logs (
+                    user_id, username, action, module, entity_type, entity_id,
+                    timestamp, status, details
+                ) VALUES (
+                    ?, ?, 'ENTRY_ALLOCATION_DELETED', 'QUANTITY_RECO', 'SOURCE_TRANSACTION', ?,
+                    CURRENT_TIMESTAMP, 'Success', ?::jsonb
+                )
+            ");
+            $aStmt->execute([
+                $userId,
+                $uName,
+                $sourceTxnId,
+                json_encode(['deleted_splits' => $prev, 'plant_id' => $txn['plant_id'], 'period_id' => $txn['period_id']])
+            ]);
+        } catch (Throwable $ignore) {}
+
+        $pdo->commit();
+        return true;
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
+    }
+}
+
+/**
+ * Retrieves the audit history for manual entry-level allocations on a source transaction.
+ *
+ * @param PDO $pdo
+ * @param int $sourceTxnId
+ * @return array
+ */
+function getEntryAllocationHistory(PDO $pdo, int $sourceTxnId): array {
+    if ($sourceTxnId <= 0) {
+        return [];
+    }
+
+    try {
+        $stmt = $pdo->prepare("
+            SELECT audit_id, user_id, username, action, timestamp, status, details
+            FROM public.audit_logs
+            WHERE module = 'QUANTITY_RECO' 
+              AND entity_type = 'SOURCE_TRANSACTION' 
+              AND entity_id = ?
+            ORDER BY timestamp DESC
+        ");
+        $stmt->execute([$sourceTxnId]);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {
+        return [];
+    }
+}
+
 /**
  * Ingests/stores source records for Quantity Reco into normalized storage.
  *
@@ -856,6 +1268,8 @@ function generateQuantityReco(PDO $pdo, int $plantId, int $periodId, ?int $userI
     $pdo->beginTransaction();
 
     try {
+        $keepHistory = !empty($options['keep_history']);
+
         // 3. Clean up previous runs for this plant + period to prevent duplication on regeneration
         $prevRunsStmt = $pdo->prepare("SELECT run_id FROM public.quantity_reco_run WHERE plant_id = ? AND period_id = ?");
         $prevRunsStmt->execute([$plantId, $periodId]);
@@ -863,9 +1277,18 @@ function generateQuantityReco(PDO $pdo, int $plantId, int $periodId, ?int $userI
 
         if (!empty($prevRunIds)) {
             $inClause = implode(',', array_map('intval', $prevRunIds));
-            $pdo->exec("DELETE FROM public.quantity_reco_detail WHERE run_id IN ({$inClause})");
-            $pdo->exec("DELETE FROM public.quantity_reco_exception WHERE run_id IN ({$inClause})");
-            $pdo->exec("DELETE FROM public.quantity_reco_run WHERE run_id IN ({$inClause})");
+            if ($keepHistory) {
+                // Preserve completed runs historically by superseding them
+                $pdo->exec("UPDATE public.quantity_reco_run SET status = 'SUPERSEDED' WHERE run_id IN ({$inClause}) AND status = 'COMPLETED'");
+                // Clean up any incomplete / aborted runs
+                $pdo->exec("DELETE FROM public.quantity_reco_detail WHERE run_id IN ({$inClause}) AND run_id IN (SELECT run_id FROM public.quantity_reco_run WHERE status != 'SUPERSEDED')");
+                $pdo->exec("DELETE FROM public.quantity_reco_exception WHERE run_id IN ({$inClause}) AND run_id IN (SELECT run_id FROM public.quantity_reco_run WHERE status != 'SUPERSEDED')");
+                $pdo->exec("DELETE FROM public.quantity_reco_run WHERE run_id IN ({$inClause}) AND status != 'SUPERSEDED'");
+            } else {
+                $pdo->exec("DELETE FROM public.quantity_reco_detail WHERE run_id IN ({$inClause})");
+                $pdo->exec("DELETE FROM public.quantity_reco_exception WHERE run_id IN ({$inClause})");
+                $pdo->exec("DELETE FROM public.quantity_reco_run WHERE run_id IN ({$inClause})");
+            }
         }
 
         // 4. Create new run record
@@ -969,6 +1392,28 @@ function generateQuantityReco(PDO $pdo, int $plantId, int $periodId, ?int $userI
             }
         }
 
+        // 6c. Fetch all Individual Entry Allocations for this Plant & Period (Phase 3.4)
+        $entryAllocStmt = $pdo->prepare("
+            SELECT ea.entry_alloc_id, ea.source_txn_id, ea.target_cost_centre_id,
+                   ea.allocation_percentage, ea.allocation_ratio, ea.allocated_amount,
+                   ea.is_active,
+                   c.cost_center_code, c.cost_center_name, c.is_active AS cost_centre_is_active
+            FROM public.quantity_reco_entry_allocations ea
+            JOIN public.cost_center_master c ON ea.target_cost_centre_id = c.id
+            WHERE ea.plant_id = :plant_id 
+              AND ea.period_id = :period_id 
+              AND ea.is_active = TRUE
+            ORDER BY ea.entry_alloc_id ASC
+        ");
+        $entryAllocStmt->execute([':plant_id' => $plantId, ':period_id' => $periodId]);
+        $rawEntryAllocs = $entryAllocStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $entryAllocsByTxn = [];
+        foreach ($rawEntryAllocs as $ea) {
+            $tId = (int)$ea['source_txn_id'];
+            $entryAllocsByTxn[$tId][] = $ea;
+        }
+
         // 7. Fetch eligible source transactions
         $srcStmt = $pdo->prepare("
             SELECT source_txn_id, plant_id, period_id, source, account_code, item_code,
@@ -1002,8 +1447,15 @@ function generateQuantityReco(PDO $pdo, int $plantId, int $periodId, ?int $userI
         $dependentRows = [];
 
         foreach ($sourceRows as $row) {
+            $txnId = (int)$row['source_txn_id'];
             $accCode = trim((string)($row['account_code'] ?? ''));
             $normBasis = strtolower(trim((string)($row['cost_basis'] ?? '')));
+
+            // Individual entry-level allocation takes absolute top precedence and is always independent
+            if (isset($entryAllocsByTxn[$txnId])) {
+                $independentRows[] = $row;
+                continue;
+            }
 
             $isDependent = false;
             $depRule = null;
@@ -1046,6 +1498,119 @@ function generateQuantityReco(PDO $pdo, int $plantId, int $periodId, ?int $userI
             $nature = trim((string)($row['nature'] ?? 'Variable')) ?: 'Variable';
 
             $totalAmount += $amount;
+
+            // =================================================================
+            // RESOLUTION PRECEDENCE 1: Explicit Individual Entry-Level Allocation (Phase 3.4)
+            // =================================================================
+            if (isset($entryAllocsByTxn[$txnId])) {
+                $customSplits = $entryAllocsByTxn[$txnId];
+
+                // Validate target Cost Centres active status
+                $inactiveReason = null;
+                foreach ($customSplits as $cs) {
+                    if (!$cs['cost_centre_is_active']) {
+                        $inactiveReason = "Target Cost Centre '{$cs['cost_center_name']}' in individual allocation is marked Inactive.";
+                        break;
+                    }
+                }
+
+                if ($inactiveReason !== null) {
+                    $exceptionsToInsert[] = [
+                        'run_id'        => $runId,
+                        'source_txn_id' => $txnId,
+                        'plant_id'      => $plantId,
+                        'period_id'     => $periodId,
+                        'source_ref'    => $rowRef,
+                        'desc'          => $desc,
+                        'basis'         => $costBasis,
+                        'amount'        => $amount,
+                        'reason'        => $inactiveReason
+                    ];
+                    $unmappedCount++;
+                    $unmappedAmount += $amount;
+                    continue;
+                }
+
+                // Validate sum of ratios equals 1.0 (100%)
+                $sumRatios = 0.0;
+                foreach ($customSplits as $cs) {
+                    $sumRatios += (float)$cs['allocation_ratio'];
+                }
+
+                if (abs($sumRatios - 1.0) > 0.0001) {
+                    $exceptionsToInsert[] = [
+                        'run_id'        => $runId,
+                        'source_txn_id' => $txnId,
+                        'plant_id'      => $plantId,
+                        'period_id'     => $periodId,
+                        'source_ref'    => $rowRef,
+                        'desc'          => $desc,
+                        'basis'         => $costBasis,
+                        'amount'        => $amount,
+                        'reason'        => "Individual allocation percentages sum to " . round($sumRatios * 100, 2) . "% (must equal 100%)."
+                    ];
+                    $unmappedCount++;
+                    $unmappedAmount += $amount;
+                    continue;
+                }
+
+                // Perform entry-level allocations dynamically from saved ratios
+                $allocations = [];
+                $allocSum = 0.0;
+                $maxAbsVal = -1.0;
+                $maxIdx = 0;
+
+                foreach ($customSplits as $idx => $cs) {
+                    $ccId = (int)$cs['target_cost_centre_id'];
+                    $ratio = (float)$cs['allocation_ratio'];
+                    $amt = round($amount * $ratio, 2);
+                    $allocations[$idx] = [
+                        'cc_id'   => $ccId,
+                        'cc_code' => $cs['cost_center_code'],
+                        'cc_name' => $cs['cost_center_name'],
+                        'amount'  => $amt
+                    ];
+                    $allocSum += $amt;
+                    if (abs($amt) > $maxAbsVal) {
+                        $maxAbsVal = abs($amt);
+                        $maxIdx = $idx;
+                    }
+                }
+
+                // Currency rounding residual adjustment (<= ₹0.02 assigned to largest allocation)
+                $residual = round($amount - $allocSum, 2);
+                if (abs($residual) > 0 && abs($residual) <= 0.02) {
+                    $allocations[$maxIdx]['amount'] = round($allocations[$maxIdx]['amount'] + $residual, 2);
+                    $allocSum = round($allocSum + $residual, 2);
+                }
+
+                foreach ($allocations as $al) {
+                    $detailsToInsert[] = [
+                        'run_id'        => $runId,
+                        'source_txn_id' => $txnId,
+                        'row_ref'       => $rowRef,
+                        'desc'          => $desc,
+                        'basis'         => $costBasis,
+                        'cc_id'         => $al['cc_id'],
+                        'amount'        => $al['amount'],
+                        'mapping_id'    => null,
+                        'account_code'  => $accCode,
+                        'pnl'           => $pnl,
+                        'nature'        => $nature
+                    ];
+                }
+                $mappedCount++;
+                $mappedAmount += $amount;
+
+                if ($accCode !== '') {
+                    $allocatedByAccount[$accCode] = [
+                        'total'       => $amount,
+                        'allocations' => $allocations
+                    ];
+                }
+
+                continue;
+            }
 
             // Check Precedence 1: Account-specific allocation rules
             // Check Precedence 2: Cost-basis allocation rules
@@ -1348,6 +1913,26 @@ function generateQuantityReco(PDO $pdo, int $plantId, int $periodId, ?int $userI
             }
         }
 
+        // Check for orphaned individual allocations (saved custom allocations whose source transaction is missing or inactive)
+        $seenTxnIds = array_column($sourceRows, 'source_txn_id');
+        $seenTxnMap = array_flip(array_map('intval', $seenTxnIds));
+        foreach ($entryAllocsByTxn as $orphanTxnId => $splits) {
+            if (!isset($seenTxnMap[$orphanTxnId])) {
+                $exceptionsToInsert[] = [
+                    'run_id'        => $runId,
+                    'source_txn_id' => $orphanTxnId,
+                    'plant_id'      => $plantId,
+                    'period_id'     => $periodId,
+                    'source_ref'    => "TXN-" . $orphanTxnId,
+                    'desc'          => "Orphaned Custom Allocation",
+                    'basis'         => "Custom",
+                    'amount'        => 0.0,
+                    'reason'        => "Saved individual allocation exists for Source Transaction ID {$orphanTxnId}, but this source entry no longer exists in current period."
+                ];
+                $unmappedCount++;
+            }
+        }
+
         // Batch insert details in chunks of 250
         if (!empty($detailsToInsert)) {
             $chunks = array_chunk($detailsToInsert, 250);
@@ -1612,6 +2197,15 @@ function getQuantityRecoMatrix(PDO $pdo, int $plantId, int $periodId): array {
     $excStmt->execute([':run_id' => $runId]);
     $exceptions = $excStmt->fetchAll(PDO::FETCH_ASSOC);
 
+    // Fetch active custom individual allocations map (Phase 3.4)
+    $customAllocStmt = $pdo->prepare("
+        SELECT DISTINCT source_txn_id 
+        FROM public.quantity_reco_entry_allocations 
+        WHERE plant_id = :plant_id AND period_id = :period_id AND is_active = TRUE
+    ");
+    $customAllocStmt->execute([':plant_id' => $plantId, ':period_id' => $periodId]);
+    $customAllocMap = array_flip(array_map('intval', $customAllocStmt->fetchAll(PDO::FETCH_COLUMN)));
+
     // 7. Build Authoritative Excel Reference Grid Structure (plant.xlsx)
     // Structure: ANAME | ACODE | P&L | CLOSING | Costing Basis | Nature | [Dynamic Cost Centres] | Total | Check
     $gridRows = [];
@@ -1691,7 +2285,8 @@ function getQuantityRecoMatrix(PDO $pdo, int $plantId, int $periodId): array {
             'is_balanced'      => (abs($checkVal) < 0.0001),
             'check_status'     => (abs($checkVal) < 0.0001) ? 'Balanced' : 'Unbalanced',
             'source_row_ref'   => $g['source_row_ref'],
-            'source_txn_id'    => $g['source_txn_id']
+            'source_txn_id'    => $g['source_txn_id'],
+            'has_custom_allocation' => isset($customAllocMap[(int)$g['source_txn_id']])
         ];
     }
 
@@ -1730,7 +2325,8 @@ function getQuantityRecoMatrix(PDO $pdo, int $plantId, int $periodId): array {
             'check_status'     => 'Unbalanced',
             'unmapped_reason'  => $e['reason'],
             'source_row_ref'   => $e['source_reference'],
-            'source_txn_id'    => $e['source_transaction_id']
+            'source_txn_id'    => $e['source_transaction_id'],
+            'has_custom_allocation' => isset($customAllocMap[(int)$e['source_transaction_id']])
         ];
     }
 

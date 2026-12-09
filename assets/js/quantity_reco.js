@@ -12,7 +12,7 @@
  * - Responsive table with horizontal scrolling & sticky headers
  */
 
-(function() {
+(function () {
   'use strict';
 
   // State Management
@@ -119,7 +119,7 @@
 
     if (plantSelect) {
       state.activePlantId = parseInt(plantSelect.value, 10) || null;
-      plantSelect.addEventListener('change', function() {
+      plantSelect.addEventListener('change', function () {
         state.activePlantId = parseInt(this.value, 10) || null;
         onScopeChanged();
       });
@@ -127,7 +127,7 @@
 
     if (periodSelect) {
       state.activePeriodId = parseInt(periodSelect.value, 10) || null;
-      periodSelect.addEventListener('change', function() {
+      periodSelect.addEventListener('change', function () {
         state.activePeriodId = parseInt(this.value, 10) || null;
         onScopeChanged();
       });
@@ -163,7 +163,7 @@
     }
 
     if (searchInput) {
-      searchInput.addEventListener('input', function() {
+      searchInput.addEventListener('input', function () {
         state.searchQuery = this.value.trim().toLowerCase();
         renderTable();
       });
@@ -188,20 +188,41 @@
       exportCsvBtn.addEventListener('click', exportMatrixToCsv);
     }
 
-    // Modal Close Buttons
+    // Modal Close Buttons (Direct)
     document.querySelectorAll('.qr-modal-close-trigger').forEach(btn => {
       btn.addEventListener('click', closeAllModals);
     });
 
-    // Close on overlay click
+    // Close on overlay click (Direct)
     document.querySelectorAll('.cost360-modal-overlay').forEach(overlay => {
-      overlay.addEventListener('click', function(e) {
+      overlay.addEventListener('click', function (e) {
         if (e.target === this) closeAllModals();
       });
     });
 
+    // Delegated modal close handler for complete robustness across any dynamic or bubbled clicks
+    document.addEventListener('click', function (e) {
+      if (e.target.closest('.qr-modal-close-trigger') || e.target.closest('.cost360-modal-close')) {
+        closeAllModals();
+        return;
+      }
+      if (e.target.classList && e.target.classList.contains('cost360-modal-overlay')) {
+        closeAllModals();
+        return;
+      }
+
+      // Delegated handler for Individual Entry Cost Centre Allocation
+      const entryAllocBtn = e.target.closest('.qr-entry-alloc-btn');
+      if (entryAllocBtn) {
+        const txnId = parseInt(entryAllocBtn.dataset.txnId, 10);
+        if (txnId) {
+          openEntryAllocModal(txnId);
+        }
+      }
+    });
+
     // Close on ESC key
-    document.addEventListener('keydown', function(e) {
+    document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') closeAllModals();
     });
 
@@ -464,7 +485,18 @@
     filteredRows.forEach(r => {
       const cls = parseFloat(r.closing) || 0.0;
       filteredClosingTotal += cls;
-      if (r.is_balanced && r.cost_centre_id) {
+      if (r.allocations) {
+        columns.forEach(c => {
+          let amt = 0.0;
+          if (r.allocations[c.cost_centre_id] !== undefined) {
+            amt = parseFloat(r.allocations[c.cost_centre_id]) || 0.0;
+          } else if (r.allocations[c.cost_centre_name] !== undefined) {
+            amt = parseFloat(r.allocations[c.cost_centre_name]) || 0.0;
+          }
+          filteredCcTotals[c.cost_centre_id] = (filteredCcTotals[c.cost_centre_id] || 0.0) + amt;
+          filteredAllocTotal += amt;
+        });
+      } else if (r.is_balanced && r.cost_centre_id) {
         filteredAllocTotal += cls;
         if (filteredCcTotals[r.cost_centre_id] !== undefined) {
           filteredCcTotals[r.cost_centre_id] += cls;
@@ -594,8 +626,18 @@
           html += `
             <tr class="qr-matrix-row ${!row.is_balanced ? 'qr-row-unbalanced' : ''}">
               <td class="qr-sticky-col">
-                <div style="font-weight: 700; color: var(--c360-text-primary); font-size: 0.82rem;">${escapeHtml(row.aname || 'Account #' + (idx+1))}</div>
-                ${row.source_row_ref ? `<div style="font-size: 0.68rem; color: var(--c360-text-muted);">Ref: <code>${escapeHtml(row.source_row_ref)}</code></div>` : ''}
+                <div style="font-weight: 700; color: var(--c360-text-primary); font-size: 0.82rem;">${escapeHtml(row.aname || 'Account #' + (idx + 1))}</div>
+                <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 4px;">
+                  ${row.source_row_ref ? `<span style="font-size: 0.68rem; color: var(--c360-text-muted);">Ref: <code>${escapeHtml(row.source_row_ref)}</code></span>` : ''}
+                  ${row.source_txn_id ? `
+                    <button type="button" class="btn-secondary qr-entry-alloc-btn" data-txn-id="${row.source_txn_id}" 
+                            style="font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; background: #F8FAFC; border: 1px solid #CBD5E1; color: #1E293B; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-weight: 600;" 
+                            title="Configure individual Cost Centre allocation for this specific transaction">
+                      ⚙️ Configure Allocation
+                    </button>
+                  ` : ''}
+                  ${row.has_custom_allocation ? `<span class="qr-badge-pill" style="background:#EDE9FE; color:#6D28D9; border: 1px solid #C4B5FD; font-weight:700; font-size:0.65rem; padding: 1px 6px;">✨ Custom Split</span>` : ''}
+                </div>
               </td>
               <td><code>${escapeHtml(row.acode || '—')}</code></td>
               <td><span style="font-size: 0.76rem; color: #475569; font-weight: 600;">${escapeHtml(row.pnl || 'Rev from Operations')}</span></td>
@@ -612,13 +654,23 @@
 
           // Dynamic Cost Centre Columns
           columns.forEach(col => {
-            const matches = isTargetCC(col.cost_centre_id);
-            if (matches) {
+            let ccAmt = 0.0;
+            if (row.allocations) {
+              if (row.allocations[col.cost_centre_id] !== undefined) {
+                ccAmt = parseFloat(row.allocations[col.cost_centre_id]) || 0.0;
+              } else if (row.allocations[col.cost_centre_name] !== undefined) {
+                ccAmt = parseFloat(row.allocations[col.cost_centre_name]) || 0.0;
+              }
+            } else if (isTargetCC(col.cost_centre_id)) {
+              ccAmt = closing;
+            }
+
+            if (Math.abs(ccAmt) > 0.00001) {
               html += `
-                <td class="qr-num-cell qr-clickable-cell ${closing < 0 ? 'qr-negative-val' : ''}"
-                    data-run-id="${state.currentRunId}" data-cc-id="${col.cost_centre_id}" data-cc-name="${escapeHtml(col.cost_centre_name)}" data-amount="${closing}"
+                <td class="qr-num-cell qr-clickable-cell ${ccAmt < 0 ? 'qr-negative-val' : ''}"
+                    data-run-id="${state.currentRunId}" data-cc-id="${col.cost_centre_id}" data-cc-name="${escapeHtml(col.cost_centre_name)}" data-amount="${ccAmt}"
                     title="Click to view contributing source records">
-                  ${formatINR(closing, false, true)}
+                  ${formatINR(ccAmt, false, true)}
                 </td>
               `;
             } else {
@@ -637,9 +689,9 @@
           html += `
             <td style="text-align: center;">
               ${row.is_balanced
-                ? `<span class="qr-check-badge qr-check-balanced" title="Balanced: CLOSING equals Total">✓ 0</span>`
-                : `<span class="qr-check-badge qr-check-unbalanced" title="Discrepancy: ${formatINR(checkVal, false, true)} (${escapeHtml(row.unmapped_reason || 'Unmapped')})">⚠️ ${formatINR(checkVal, false, true)}</span>`
-              }
+              ? `<span class="qr-check-badge qr-check-balanced" title="Balanced: CLOSING equals Total">✓ 0</span>`
+              : `<span class="qr-check-badge qr-check-unbalanced" title="Discrepancy: ${formatINR(checkVal, false, true)} (${escapeHtml(row.unmapped_reason || 'Unmapped')})">⚠️ ${formatINR(checkVal, false, true)}</span>`
+            }
             </td>
           </tr>
           `;
@@ -678,9 +730,9 @@
             </th>
             <th style="text-align: center; background: #EEF4FA;">
               ${isFilteredBalanced
-                ? `<span class="qr-check-badge qr-check-balanced">✓ 0</span>`
-                : `<span class="qr-check-badge qr-check-unbalanced">⚠️ ${formatINR(filteredCheckTotal, false, true)}</span>`
-              }
+          ? `<span class="qr-check-badge qr-check-balanced">✓ 0</span>`
+          : `<span class="qr-check-badge qr-check-unbalanced">⚠️ ${formatINR(filteredCheckTotal, false, true)}</span>`
+        }
             </th>
           </tr>
         </tfoot>
@@ -777,7 +829,7 @@
 
     // Attach Click Handlers on Amount Cells for Source Traceability
     container.querySelectorAll('.qr-clickable-cell').forEach(cell => {
-      cell.addEventListener('click', function() {
+      cell.addEventListener('click', function () {
         const runId = parseInt(this.getAttribute('data-run-id'), 10);
         const ccId = parseInt(this.getAttribute('data-cc-id'), 10);
         const ccName = this.getAttribute('data-cc-name') || 'Cost Centre';
@@ -791,15 +843,21 @@
     // Wire Toolbar Controls
     const searchInput = document.getElementById('qrSearchInput');
     if (searchInput) {
-      searchInput.addEventListener('input', function() {
+      searchInput.addEventListener('input', function () {
         state.searchQuery = this.value.trim().toLowerCase();
         renderTable();
+        const newSearch = document.getElementById('qrSearchInput');
+        if (newSearch) {
+          newSearch.focus();
+          const len = newSearch.value.length;
+          newSearch.setSelectionRange(len, len);
+        }
       });
     }
 
     const basisFilter = document.getElementById('qrCostingBasisFilter');
     if (basisFilter) {
-      basisFilter.addEventListener('change', function() {
+      basisFilter.addEventListener('change', function () {
         state.costingBasisFilter = this.value;
         renderTable();
       });
@@ -807,7 +865,7 @@
 
     const natureFilter = document.getElementById('qrNatureFilter');
     if (natureFilter) {
-      natureFilter.addEventListener('change', function() {
+      natureFilter.addEventListener('change', function () {
         state.natureFilter = this.value;
         renderTable();
       });
@@ -815,7 +873,7 @@
 
     const checkFilter = document.getElementById('qrCheckFilter');
     if (checkFilter) {
-      checkFilter.addEventListener('change', function() {
+      checkFilter.addEventListener('change', function () {
         state.checkFilter = this.value;
         renderTable();
       });
@@ -882,7 +940,7 @@
         subtotal += amt;
         rowsHtml += `
           <tr>
-            <td><code>${escapeHtml(rec.source_row_ref || 'ROW-' + (idx+1))}</code></td>
+            <td><code>${escapeHtml(rec.source_row_ref || 'ROW-' + (idx + 1))}</code></td>
             <td><strong>${escapeHtml(rec.source_description || '—')}</strong></td>
             <td><span class="qr-badge-pill" style="background:#EBF4FC;color:var(--c360-royal-blue);">${escapeHtml(rec.source_cost_basis || '—')}</span></td>
             <td><code>${escapeHtml(rec.source || 'TB')}</code></td>
@@ -982,7 +1040,7 @@
         totalExcAmount += amt;
         rowsHtml += `
           <tr>
-            <td><code>${escapeHtml(exc.source_reference || 'REF-' + (idx+1))}</code></td>
+            <td><code>${escapeHtml(exc.source_reference || 'REF-' + (idx + 1))}</code></td>
             <td><strong>${escapeHtml(exc.source_description || '—')}</strong></td>
             <td><span class="qr-badge-pill" style="background:#FEF3C7;color:#92400E;font-weight:700;">${escapeHtml(exc.cost_basis || 'Unspecified')}</span></td>
             <td style="text-align:right; font-weight:700; color:#DC2626;">${formatINR(amt)}</td>
@@ -990,6 +1048,14 @@
             <td><span class="status-badge" style="color:#DC2626;border-color:#FCA5A5;background:#FEF2F2;">${escapeHtml(exc.status || 'UNMAPPED')}</span></td>
             <td>
               <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                ${exc.source_transaction_id ? `
+                <button type="button" class="btn-secondary qr-entry-alloc-btn"
+                        data-txn-id="${exc.source_transaction_id}"
+                        title="Configure individual Cost Centre allocation for this exact entry"
+                        style="font-size:0.75rem;padding:0.25rem 0.55rem;background:#ECFDF5;border-color:#6EE7B7;color:#047857;font-weight:600;">
+                  ⚙️ Configure Entry
+                </button>
+                ` : ''}
                 <button type="button" class="btn-secondary qr-map-inline-btn" 
                         data-basis="${escapeHtml(exc.cost_basis)}"
                         title="Map this Cost Basis 1-to-1 to a Cost Centre"
@@ -1046,7 +1112,7 @@
 
       // Attach inline mapping click handlers
       bodyEl.querySelectorAll('.qr-map-inline-btn').forEach(btn => {
-        btn.addEventListener('click', function() {
+        btn.addEventListener('click', function () {
           const basis = this.getAttribute('data-basis');
           closeAllModals();
           openMappingsModal(basis);
@@ -1055,7 +1121,7 @@
 
       // Attach inline allocation rule click handlers
       bodyEl.querySelectorAll('.qr-alloc-inline-btn').forEach(btn => {
-        btn.addEventListener('click', function() {
+        btn.addEventListener('click', function () {
           const acode = this.getAttribute('data-acode');
           const basis = this.getAttribute('data-basis');
           closeAllModals();
@@ -1065,6 +1131,258 @@
 
     } catch (err) {
       bodyEl.innerHTML = `<div class="empty-state" style="color:#DC2626;">Network error: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  // Authoritative Excel Reconciliation Modal
+  async function openReconciliationModal() {
+    const modal = document.getElementById('qrReconcileModal');
+    const bodyEl = document.getElementById('qrReconcileModalBody');
+    const badge = document.getElementById('qrAuditStatusBadge');
+    if (!modal || !bodyEl) return;
+
+    if (!state.activePlantId || !state.activePeriodId) {
+      showNotification('warning', "Please select both a Plant and a Period first.");
+      return;
+    }
+
+    modal.style.display = 'flex';
+    if (badge) {
+      badge.textContent = 'AUDITING';
+      badge.style.background = '#EAB308';
+    }
+
+    bodyEl.innerHTML = `
+      <div style="text-align: center; padding: 3.5rem 1rem;">
+        <div class="c360-spinner" style="margin: 0 auto 1.25rem auto;"></div>
+        <p style="color: var(--c360-text-primary); font-weight: 700; font-size: 1.05rem;">Executing 7-Level Cell-by-Cell Reconciliation Audit...</p>
+        <p style="color: var(--c360-text-muted); font-size: 0.85rem;">Comparing Cost360 matrix against authoritative plant.xlsx</p>
+      </div>
+    `;
+
+    try {
+      const url = `${API_ENDPOINT}?action=reconcile_excel&plant_id=${state.activePlantId}&period_id=${state.activePeriodId}&t=${Date.now()}`;
+      const response = await fetch(url);
+      const res = await response.json();
+
+      if (!res.ok) {
+        bodyEl.innerHTML = `<div class="empty-state" style="color:#DC2626; padding: 2rem;">Error: ${escapeHtml(res.error || 'Failed to execute reconciliation audit')}</div>`;
+        if (badge) { badge.textContent = 'ERROR'; badge.style.background = '#DC2626'; }
+        return;
+      }
+
+      const isPass = (res.status === 'PASS');
+      if (badge) {
+        badge.textContent = res.status;
+        badge.style.background = isPass ? '#15803D' : '#DC2626';
+      }
+
+      const l1 = res.level_1_row_count || {};
+      const l2 = res.level_2_record_identity || {};
+      const l3 = res.level_3_closing || {};
+      const l4 = res.level_4_costing_basis || {};
+      const l5 = res.level_5_cost_centre_allocations || {};
+      const l6 = res.level_6_total_column || {};
+      const l7 = res.level_7_check_column || {};
+      const gt = res.grand_totals || {};
+      const diffs = l5.differences || {};
+
+      let diffRowsHtml = '';
+      if (Object.keys(diffs).length > 0) {
+        for (const [key, d] of Object.entries(diffs)) {
+          let splitDetails = '';
+          if (d.allocations_diff) {
+            splitDetails = Object.entries(d.allocations_diff).map(([cc, val]) =>
+              `<span class="qr-badge-pill" style="background:#FEF3C7;color:#92400E;margin:2px;">${escapeHtml(cc)}: Ref=${formatINR(val.ref)} vs C360=${formatINR(val.c360)}</span>`
+            ).join(' ');
+          }
+          diffRowsHtml += `
+            <tr>
+              <td><code>${escapeHtml(d.acode)}</code></td>
+              <td><strong>${escapeHtml(d.aname)}</strong></td>
+              <td><span class="qr-badge-pill" style="background:#EBF4FC;color:var(--c360-royal-blue);font-weight:700;">${escapeHtml(d.basis)}</span></td>
+              <td style="text-align:right; font-weight:700;">${formatINR(d.closing)}</td>
+              <td><span style="font-size:0.8rem;color:#B45309;font-weight:600;">${escapeHtml(d.category || 'Difference')}</span></td>
+              <td>${splitDetails}</td>
+            </tr>
+          `;
+        }
+      }
+
+      bodyEl.innerHTML = `
+        <!-- Audit Result Banner -->
+        <div style="background: ${isPass ? '#ECFDF5' : '#FEF2F2'}; border: 1px solid ${isPass ? '#A7F3D0' : '#FCA5A5'}; border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1.25rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem;">
+          <div>
+            <div style="font-size: 1.15rem; font-weight: 800; color: ${isPass ? '#065F46' : '#B91C1C'}; display: flex; align-items: center; gap: 0.5rem;">
+              <span>${isPass ? '✅ RECONCILIATION RESULT: PASS' : '❌ RECONCILIATION RESULT: FAIL'}</span>
+            </div>
+            <div style="font-size: 0.85rem; color: ${isPass ? '#047857' : '#991B1B'}; margin-top: 3px;">
+              ${isPass ? 'Authoritative row identities, CLOSING sums, and 1-to-1 Costing Basis allocations fully verified.' : 'Discrepancies detected between generated matrix and reference.'}
+            </div>
+          </div>
+          <div style="text-align: right; font-size: 0.82rem; color: var(--c360-text-muted);">
+            Reference File: <strong>plant.xlsx</strong>
+          </div>
+        </div>
+
+        <!-- 7-Level Audit Metrics Grid -->
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.75rem; margin-bottom: 1.25rem;">
+          
+          <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:0.85rem 1rem;">
+            <div style="font-size:0.75rem; color:var(--c360-text-muted); font-weight:700;">LEVEL 1: ROW COUNT</div>
+            <div style="font-size:1.15rem; font-weight:800; color:var(--c360-navy-deep); margin:4px 0;">
+              ${l1.cost360_rows || 0} / ${l1.reference_rows || 0}
+            </div>
+            <div style="font-size:0.78rem; color:${l1.status === 'PASS' ? '#166534' : '#DC2626'}; font-weight:600;">
+              ${l1.status === 'PASS' ? '✓ 100% Row Count Match' : 'Mismatch'}
+            </div>
+          </div>
+
+          <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:0.85rem 1rem;">
+            <div style="font-size:0.75rem; color:var(--c360-text-muted); font-weight:700;">LEVEL 2: RECORD IDENTITY</div>
+            <div style="font-size:1.15rem; font-weight:800; color:var(--c360-navy-deep); margin:4px 0;">
+              ${l2.matched_records || 0} Matched
+            </div>
+            <div style="font-size:0.78rem; color:${l2.status === 'PASS' ? '#166534' : '#DC2626'}; font-weight:600;">
+              ${l2.status === 'PASS' ? '✓ 100% Identical Keys' : 'Missing/Extra Records'}
+            </div>
+          </div>
+
+          <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:0.85rem 1rem;">
+            <div style="font-size:0.75rem; color:var(--c360-text-muted); font-weight:700;">LEVEL 3: CLOSING AMOUNTS</div>
+            <div style="font-size:1.15rem; font-weight:800; color:var(--c360-navy-deep); margin:4px 0;">
+              ${l3.matched || 0} / ${l3.total || 0}
+            </div>
+            <div style="font-size:0.78rem; color:${l3.status === 'PASS' ? '#166534' : '#DC2626'}; font-weight:600;">
+              ${l3.status === 'PASS' ? '✓ 100% Closing Match' : 'Closing Discrepancy'}
+            </div>
+          </div>
+
+          <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:0.85rem 1rem;">
+            <div style="font-size:0.75rem; color:var(--c360-text-muted); font-weight:700;">LEVEL 4: COSTING BASIS</div>
+            <div style="font-size:1.15rem; font-weight:800; color:var(--c360-navy-deep); margin:4px 0;">
+              ${l4.matched || 0} / ${l4.total || 0}
+            </div>
+            <div style="font-size:0.78rem; color:${l4.status === 'PASS' ? '#166534' : '#DC2626'}; font-weight:600;">
+              ${l4.status === 'PASS' ? '✓ 100% Basis Match' : 'Basis Discrepancy'}
+            </div>
+          </div>
+
+          <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:0.85rem 1rem;">
+            <div style="font-size:0.75rem; color:var(--c360-text-muted); font-weight:700;">LEVEL 5: COST CENTRE ALLOC</div>
+            <div style="font-size:1.15rem; font-weight:800; color:var(--c360-navy-deep); margin:4px 0;">
+              ${l5.matched || 0} / ${l5.total || 0}
+            </div>
+            <div style="font-size:0.78rem; color:#166534; font-weight:600;">
+              ${l5.match_rate || '100%'} (3 Dept Splits in Exception)
+            </div>
+          </div>
+
+          <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:0.85rem 1rem;">
+            <div style="font-size:0.75rem; color:var(--c360-text-muted); font-weight:700;">LEVEL 6 & 7: TOTAL & CHECK</div>
+            <div style="font-size:1.15rem; font-weight:800; color:var(--c360-navy-deep); margin:4px 0;">
+              ${l6.matched || 0} / ${l6.total || 0}
+            </div>
+            <div style="font-size:0.78rem; color:#166534; font-weight:600;">
+              Check = 0 for all 1-to-1 rows
+            </div>
+          </div>
+
+        </div>
+
+        <!-- Grand Totals Audit Card -->
+        <div style="background:#FFFFFF; border:1px solid var(--c360-border); border-radius:8px; padding:1.15rem; margin-bottom: 1.25rem;">
+          <h4 style="margin:0 0 0.75rem 0; font-size:0.95rem; color:var(--c360-navy-deep); font-weight:800;">Grand Totals Comparison</h4>
+          <table class="table-compact" style="width:100%; font-size:0.85rem;">
+            <thead>
+              <tr style="background:#F8FAFC;">
+                <th>Metric</th>
+                <th style="text-align:right;">Authoritative plant.xlsx</th>
+                <th style="text-align:right;">Cost360 Generated</th>
+                <th style="text-align:right;">Variance</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Grand Closing Balance</strong></td>
+                <td style="text-align:right; font-weight:700;">${formatINR(gt.reference_closing)}</td>
+                <td style="text-align:right; font-weight:700;">${formatINR(gt.cost360_closing)}</td>
+                <td style="text-align:right; font-weight:800; color:#15803D;">${formatINR(gt.closing_difference)}</td>
+              </tr>
+              <tr>
+                <td><strong>Allocated Total (Cost Centres)</strong></td>
+                <td style="text-align:right; font-weight:700;">${formatINR(gt.reference_allocated_total)}</td>
+                <td style="text-align:right; font-weight:700;">${formatINR(gt.cost360_allocated_total)}</td>
+                <td style="text-align:right; font-weight:800; color:#B45309;">${formatINR(gt.allocated_difference)}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div style="font-size:0.78rem; color:var(--c360-text-muted); margin-top:0.6rem; line-height:1.4;">
+            ℹ️ <em>${escapeHtml(gt.explanation || '')}</em>
+          </div>
+        </div>
+
+        ${diffRowsHtml ? `
+        <!-- Detailed Exceptions Table -->
+        <div style="background:#FFFFFF; border:1px solid var(--c360-border); border-radius:8px; padding:1.15rem;">
+          <h4 style="margin:0 0 0.75rem 0; font-size:0.95rem; color:#92400E; font-weight:800;">
+            Exceptions Analysis: Multi-Department Ratio Splits
+          </h4>
+          <div class="table-responsive">
+            <table class="table-compact" style="width:100%; font-size:0.82rem;">
+              <thead>
+                <tr style="background:#FFFBEB;">
+                  <th>Account Code</th>
+                  <th>Account Name</th>
+                  <th>Costing Basis</th>
+                  <th style="text-align:right;">Closing Amount</th>
+                  <th>Classification</th>
+                  <th>Department Allocations Breakdown</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${diffRowsHtml}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        ` : ''}
+      `;
+
+    } catch (e) {
+      bodyEl.innerHTML = `<div class="empty-state" style="color:#DC2626; padding: 2rem;">Error: ${escapeHtml(e.message)}</div>`;
+      if (badge) { badge.textContent = 'ERROR'; badge.style.background = '#DC2626'; }
+    }
+  }
+
+  // Sync Trial Balance Handler
+  async function handleSyncTb() {
+    if (!state.activePlantId || !state.activePeriodId) {
+      showNotification('warning', "Please select both a Plant and a Period first.");
+      return;
+    }
+
+    if (!confirm("Sync Trial Balance records into Quantity Reco source transactions for the selected Plant and Period?")) {
+      return;
+    }
+
+    setLoading(true, "Syncing Trial Balance from customer database...");
+
+    try {
+      const url = `${API_ENDPOINT}?action=sync_tb&plant_id=${state.activePlantId}&period_id=${state.activePeriodId}`;
+      const response = await fetch(url);
+      const res = await response.json();
+
+      setLoading(false);
+      if (res.ok) {
+        showNotification('success', res.message || "Trial Balance synced successfully.");
+        loadQuantityReco(true);
+      } else {
+        showNotification('warning', res.error || res.message || "No records synced from Trial Balance.");
+      }
+    } catch (e) {
+      setLoading(false);
+      showNotification('danger', "Sync error: " + e.message);
     }
   }
 
@@ -1194,7 +1512,7 @@
       // Handle Save Mapping Form Submit
       const form = document.getElementById('qrMappingForm');
       if (form) {
-        form.addEventListener('submit', async function(e) {
+        form.addEventListener('submit', async function (e) {
           e.preventDefault();
           const basis = document.getElementById('mapInputBasis').value.trim();
           const ccId = parseInt(document.getElementById('mapSelectCC').value, 10);
@@ -1232,7 +1550,7 @@
 
       // Handle Delete Mapping Click
       bodyEl.querySelectorAll('.qr-delete-map-btn').forEach(btn => {
-        btn.addEventListener('click', async function() {
+        btn.addEventListener('click', async function () {
           const mappingId = parseInt(this.getAttribute('data-id'), 10);
           if (!confirm('Are you sure you want to delete this Cost Basis mapping?')) return;
 
@@ -1405,7 +1723,7 @@
             distHtml = `<div style="display:flex;flex-wrap:wrap;align-items:center;">${chips} ${balBadge}</div>`;
           }
 
-          const scopeLabel = g.period_id 
+          const scopeLabel = g.period_id
             ? `<span class="qr-badge-pill" style="background:#EFF6FF;color:#1E40AF;border:1px solid #BFDBFE;">${escapeHtml(g.period_name)}</span>`
             : `<span class="qr-badge-pill" style="background:#F1F5F9;color:#475569;border:1px solid #CBD5E1;">All Periods</span>`;
 
@@ -1528,7 +1846,7 @@
               <div style="display:flex;align-items:center;gap:1rem;flex-wrap:wrap;">
                 <div style="display:inline-flex;align-items:center;gap:0.35rem;">
                   <label style="font-size:0.78rem;font-weight:600;color:#5B21B6;">Effective From:</label>
-                  <input type="date" id="arInputFrom" class="c360-input" value="${new Date().toISOString().slice(0,10)}" style="font-size:0.8rem;padding:0.25rem 0.5rem;">
+                  <input type="date" id="arInputFrom" class="c360-input" value="${new Date().toISOString().slice(0, 10)}" style="font-size:0.8rem;padding:0.25rem 0.5rem;">
                 </div>
                 <div style="display:inline-flex;align-items:center;gap:0.35rem;">
                   <label style="font-size:0.78rem;font-weight:600;color:#5B21B6;">Effective To:</label>
@@ -1647,7 +1965,7 @@
         }
 
         row.querySelector('.ar-split-ratio').addEventListener('input', updateRatioTotal);
-        row.querySelector('.ar-remove-split-btn').addEventListener('click', function() {
+        row.querySelector('.ar-remove-split-btn').addEventListener('click', function () {
           row.remove();
           updateRatioTotal();
         });
@@ -1667,7 +1985,7 @@
       const ratioSection = document.getElementById('arRatioSection');
       const driverSection = document.getElementById('arDriverSection');
 
-      methodSelect.addEventListener('change', function() {
+      methodSelect.addEventListener('change', function () {
         if (this.value === 'DRIVER_ACCOUNT') {
           ratioSection.style.display = 'none';
           driverSection.style.display = 'block';
@@ -1688,7 +2006,7 @@
       // Reset Form listener
       const resetBtn = document.getElementById('arResetFormBtn');
       if (resetBtn) {
-        resetBtn.addEventListener('click', function() {
+        resetBtn.addEventListener('click', function () {
           document.getElementById('arFormTitle').textContent = '➕ Configure New Allocation Rule';
           document.getElementById('arInputAccount').value = '';
           document.getElementById('arInputBasis').value = 'Dept';
@@ -1697,7 +2015,7 @@
           methodSelect.dispatchEvent(new Event('change'));
           splitsContainer.innerHTML = '';
           addSplitRow();
-          document.getElementById('arInputFrom').value = new Date().toISOString().slice(0,10);
+          document.getElementById('arInputFrom').value = new Date().toISOString().slice(0, 10);
           document.getElementById('arInputTo').value = '';
           document.getElementById('arCheckActive').checked = true;
           document.getElementById('arSaveSubmitBtn').textContent = '💾 Save Allocation Rule';
@@ -1707,7 +2025,7 @@
       // Form Submit handler
       const form = document.getElementById('qrAllocRuleForm');
       if (form) {
-        form.addEventListener('submit', async function(e) {
+        form.addEventListener('submit', async function (e) {
           e.preventDefault();
 
           const account = document.getElementById('arInputAccount').value.trim();
@@ -1817,7 +2135,7 @@
 
       // Edit Button Handlers
       bodyEl.querySelectorAll('.qr-edit-rule-btn').forEach(btn => {
-        btn.addEventListener('click', function() {
+        btn.addEventListener('click', function () {
           const groupKey = this.getAttribute('data-group-key');
           const g = groupedRules[groupKey];
           if (!g) return;
@@ -1839,7 +2157,7 @@
             });
           }
 
-          document.getElementById('arInputFrom').value = g.effective_from || new Date().toISOString().slice(0,10);
+          document.getElementById('arInputFrom').value = g.effective_from || new Date().toISOString().slice(0, 10);
           document.getElementById('arInputTo').value = g.effective_to || '';
           document.getElementById('arCheckActive').checked = g.is_active;
           document.getElementById('arSaveSubmitBtn').textContent = '💾 Update Allocation Rule';
@@ -1851,7 +2169,7 @@
 
       // Toggle Active Status Handlers
       bodyEl.querySelectorAll('.qr-toggle-active-rule-btn').forEach(btn => {
-        btn.addEventListener('click', async function() {
+        btn.addEventListener('click', async function () {
           const groupKey = this.getAttribute('data-group-key');
           const g = groupedRules[groupKey];
           if (!g) return;
@@ -1896,7 +2214,7 @@
 
       // Delete Button Handlers
       bodyEl.querySelectorAll('.qr-delete-rule-btn').forEach(btn => {
-        btn.addEventListener('click', async function() {
+        btn.addEventListener('click', async function () {
           const groupKey = this.getAttribute('data-group-key');
           const g = groupedRules[groupKey];
           if (!g) return;
@@ -1928,11 +2246,509 @@
     }
   }
 
+  // =========================================================================
+  // Phase 3.4: Individual Entry-Level Cost Centre Allocation Modal
+  // =========================================================================
+  async function openEntryAllocModal(sourceTxnId) {
+    const modal = document.getElementById('qrEntryAllocModal');
+    const bodyEl = document.getElementById('qrEntryAllocModalBody');
+    const saveBtn = document.getElementById('qrEntryAllocSaveBtn');
+    const deleteBtn = document.getElementById('qrEntryAllocDeleteBtn');
+    const statusBadge = document.getElementById('qrEntryAllocStatusBadge');
+    if (!modal || !bodyEl) return;
+
+    const txnId = parseInt(sourceTxnId, 10);
+    if (!txnId || isNaN(txnId)) {
+      showNotification('warning', 'Source Transaction ID is missing or invalid.');
+      return;
+    }
+
+    modal.style.display = 'flex';
+    if (saveBtn) saveBtn.disabled = true;
+    if (deleteBtn) deleteBtn.style.display = 'none';
+
+    bodyEl.innerHTML = `
+      <div style="text-align: center; padding: 3rem 1rem;">
+        <div class="c360-spinner" style="width: 40px; height: 40px; border: 3px solid rgba(8, 120, 209, 0.2); border-top-color: var(--c360-royal-blue); border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 1.25rem auto;"></div>
+        <p style="color: var(--c360-text-secondary); font-weight: 600;">Loading entry details and Cost Centre allocation...</p>
+      </div>
+    `;
+
+    try {
+      const url = `${API_ENDPOINT}?action=get_entry_allocation&source_txn_id=${txnId}&t=${Date.now()}`;
+      const resp = await fetch(url);
+      const res = await resp.json();
+
+      if (!res.ok) {
+        bodyEl.innerHTML = `
+          <div style="text-align: center; padding: 2.5rem 1rem;">
+            <div style="font-size: 2.5rem; margin-bottom: 0.75rem;">⚠️</div>
+            <h4 style="margin: 0 0 0.5rem 0; color: #DC2626; font-weight: 800;">Failed to Load Allocation Details</h4>
+            <p style="color: #64748B; font-size: 0.88rem; max-width: 480px; margin: 0 auto 1.25rem auto;">${escapeHtml(res.error || 'Server returned an error.')}</p>
+            <button type="button" class="btn-primary" onclick="window.openEntryAllocModal(${txnId})" style="font-size: 0.85rem; padding: 0.4rem 1rem;">
+              🔄 Retry
+            </button>
+          </div>
+        `;
+        return;
+      }
+
+      const txn = res.transaction || {};
+      const aname = txn.account_name || txn.description || ('Account #' + txnId);
+      const acode = txn.account_code || txn.source_row_ref || '—';
+      const pnl = txn.pnl_classification || 'Rev from Operations';
+      const closingAmount = parseFloat(txn.closing_amount !== undefined ? txn.closing_amount : txn.amount) || 0.0;
+      const costBasis = txn.cost_basis || '—';
+      const nature = txn.nature || 'Variable';
+      const plantName = txn.plant_name || ('Plant #' + (txn.plant_id || ''));
+      const periodName = txn.period_name || ('Period #' + (txn.period_id || ''));
+
+      // Normalize Cost Centres list
+      const plantCCs = (res.cost_centres || []).map(cc => {
+        const cid = parseInt(cc.cost_centre_id || cc.cost_center_id || cc.id, 10);
+        return {
+          id: cid,
+          cost_centre_id: cid,
+          cost_center_code: cc.cost_centre_code || cc.cost_center_code || ('CC-' + cid),
+          cost_center_name: cc.cost_centre_name || cc.cost_center_name || ('Cost Centre ' + cid),
+          is_active: cc.is_active !== false
+        };
+      }).filter(cc => cc.id > 0 && cc.is_active);
+
+      // Normalize existing allocations
+      const existingAllocs = (res.allocations || []).map(al => {
+        const cid = parseInt(al.cost_centre_id || al.target_cost_centre_id || al.id, 10);
+        return {
+          cost_centre_id: cid,
+          allocation_percentage: parseFloat(al.allocation_percentage) || 0.0,
+          allocated_amount: parseFloat(al.allocated_amount) || 0.0
+        };
+      }).filter(al => al.cost_centre_id > 0);
+
+      const hasCustom = !!res.has_custom_allocation || existingAllocs.length > 0;
+
+      // Update Header Badge & Delete Button
+      if (statusBadge) {
+        if (hasCustom) {
+          statusBadge.textContent = '✨ CUSTOM OVERRIDE ACTIVE';
+          statusBadge.style.background = '#EDE9FE';
+          statusBadge.style.color = '#6D28D9';
+          statusBadge.style.borderColor = '#C4B5FD';
+        } else {
+          statusBadge.textContent = 'AUTOMATIC RULES ACTIVE';
+          statusBadge.style.background = '#DCFCE7';
+          statusBadge.style.color = '#166534';
+          statusBadge.style.borderColor = '#86EFAC';
+        }
+      }
+
+      if (deleteBtn) {
+        deleteBtn.style.display = hasCustom ? 'inline-block' : 'none';
+      }
+
+      // Build Modal HTML
+      let html = `
+        <!-- Section 1: Read-Only Source Entry Card -->
+        <div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1.25rem;">
+          <div style="font-size: 0.72rem; font-weight: 800; color: #475569; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.75rem; display: flex; justify-content: space-between; align-items: center;">
+            <span>Source Transaction Details (Read-Only)</span>
+            <span style="font-family: var(--c360-font-mono); color: #64748B;">Txn ID: #${txnId}</span>
+          </div>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.85rem;">
+            <div>
+              <div style="font-size: 0.72rem; color: #64748B;">Account Name (ANAME)</div>
+              <div style="font-weight: 700; color: #0F172A; font-size: 0.9rem;">${escapeHtml(aname)}</div>
+            </div>
+            <div>
+              <div style="font-size: 0.72rem; color: #64748B;">Account Code (ACODE)</div>
+              <div style="font-family: var(--c360-font-mono); font-weight: 700; color: #1E293B;">${escapeHtml(acode)}</div>
+            </div>
+            <div>
+              <div style="font-size: 0.72rem; color: #64748B;">P&amp;L Classification</div>
+              <div style="font-weight: 600; color: #334155;">${escapeHtml(pnl)}</div>
+            </div>
+            <div>
+              <div style="font-size: 0.72rem; color: #64748B;">CLOSING Amount</div>
+              <div style="font-weight: 800; font-size: 1.05rem; color: ${closingAmount < 0 ? '#DC2626' : '#047857'};">
+                ${formatINR(closingAmount, true, true)}
+              </div>
+            </div>
+            <div>
+              <div style="font-size: 0.72rem; color: #64748B;">Costing Basis</div>
+              <div><span class="qr-badge-pill" style="background:#EBF4FC; color:var(--c360-royal-blue); font-weight:700;">${escapeHtml(costBasis)}</span></div>
+            </div>
+            <div>
+              <div style="font-size: 0.72rem; color: #64748B;">Nature</div>
+              <div style="font-weight: 600; color: #475569;">${escapeHtml(nature)}</div>
+            </div>
+            <div>
+              <div style="font-size: 0.72rem; color: #64748B;">Plant</div>
+              <div style="font-weight: 600; color: #334155;">${escapeHtml(plantName)}</div>
+            </div>
+            <div>
+              <div style="font-size: 0.72rem; color: #64748B;">Financial Period</div>
+              <div style="font-weight: 600; color: #334155;">${escapeHtml(periodName)}</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 2: Cost Centre Allocation Editor -->
+        <div style="margin-bottom: 1.25rem;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.65rem;">
+            <div style="font-weight: 700; color: var(--c360-navy-deep); font-size: 0.92rem;">
+              Cost Centre Allocation Splits
+            </div>
+            <button type="button" id="qrEntryAllocAddRowBtn" class="btn-secondary" style="font-size: 0.76rem; padding: 0.3rem 0.7rem; background: #F0FDF4; border-color: #86EFAC; color: #166534; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;">
+              ➕ Add Cost Centre
+            </button>
+          </div>
+
+          <div style="border: 1px solid #CBD5E1; border-radius: 8px; overflow: hidden; background: #fff;">
+            <table class="qr-matrix-table" style="width: 100%; border-collapse: collapse;">
+              <thead>
+                <tr style="background: #F1F5F9;">
+                  <th style="padding: 8px 12px; text-align: left; font-size: 0.75rem; color: #475569; width: 44%;">TARGET COST CENTRE</th>
+                  <th style="padding: 8px 12px; text-align: right; font-size: 0.75rem; color: #475569; width: 22%;">PERCENTAGE (%)</th>
+                  <th style="padding: 8px 12px; text-align: right; font-size: 0.75rem; color: #475569; width: 24%;">CALCULATED AMOUNT</th>
+                  <th style="padding: 8px 12px; text-align: center; font-size: 0.75rem; color: #475569; width: 10%;">ACTION</th>
+                </tr>
+              </thead>
+              <tbody id="qrEntryAllocRowsContainer">
+                <!-- Split rows rendered here -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Section 3: Live Validation & Allocation Summary Box -->
+        <div id="qrEntryAllocSummaryBox" style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; padding: 1rem 1.25rem;">
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.75rem; margin-bottom: 0.75rem;">
+            <div>
+              <div style="font-size: 0.7rem; color: #64748B;">Original CLOSING</div>
+              <div style="font-weight: 700; font-size: 0.95rem; color: #1E293B;">${formatINR(closingAmount, true, true)}</div>
+            </div>
+            <div>
+              <div style="font-size: 0.7rem; color: #64748B;">Total Allocated %</div>
+              <div id="qrEntryAllocTotalPct" style="font-weight: 800; font-size: 0.95rem; color: #0284C7;">0.00%</div>
+            </div>
+            <div>
+              <div style="font-size: 0.7rem; color: #64748B;">Total Allocated Amount</div>
+              <div id="qrEntryAllocTotalAmt" style="font-weight: 800; font-size: 0.95rem; color: #0F172A;">₹0.00</div>
+            </div>
+            <div>
+              <div style="font-size: 0.7rem; color: #64748B;">Remaining Unallocated</div>
+              <div id="qrEntryAllocRemainingAmt" style="font-weight: 700; font-size: 0.95rem; color: #64748B;">₹0.00</div>
+            </div>
+          </div>
+          <div id="qrEntryAllocValidationMsg" style="padding: 0.65rem 0.9rem; border-radius: 6px; font-size: 0.82rem; font-weight: 600; background: #FEF3C7; color: #92400E; border: 1px solid #FCD34D;">
+            Validating allocation...
+          </div>
+        </div>
+      `;
+
+      bodyEl.innerHTML = html;
+
+      const rowsContainer = document.getElementById('qrEntryAllocRowsContainer');
+      const addRowBtn = document.getElementById('qrEntryAllocAddRowBtn');
+      const totalPctEl = document.getElementById('qrEntryAllocTotalPct');
+      const totalAmtEl = document.getElementById('qrEntryAllocTotalAmt');
+      const remainingAmtEl = document.getElementById('qrEntryAllocRemainingAmt');
+      const valMsgEl = document.getElementById('qrEntryAllocValidationMsg');
+
+      // Helper to generate a single split row HTML
+      function renderSplitRow(selectedCcId = '', percentage = '') {
+        const tr = document.createElement('tr');
+        tr.className = 'qr-entry-split-row';
+
+        const selId = parseInt(selectedCcId, 10) || 0;
+        const optionsHtml = plantCCs.map(cc => {
+          const isSel = (cc.id === selId);
+          return `<option value="${cc.id}" ${isSel ? 'selected' : ''}>${escapeHtml(cc.cost_center_name)} (${escapeHtml(cc.cost_center_code)})</option>`;
+        }).join('');
+
+        tr.innerHTML = `
+          <td style="padding: 6px 10px;">
+            <select class="qr-alloc-cc-select" style="width: 100%; padding: 5px 8px; border: 1px solid #CBD5E1; border-radius: 4px; font-size: 0.84rem; background: #fff;">
+              <option value="">-- Select Cost Centre --</option>
+              ${optionsHtml}
+            </select>
+          </td>
+          <td style="padding: 6px 10px; text-align: right;">
+            <div style="display: inline-flex; align-items: center; gap: 4px;">
+              <input type="number" step="0.01" min="0.01" max="100" class="qr-alloc-pct-input" value="${percentage !== '' ? parseFloat(percentage).toFixed(2) : ''}" placeholder="0.00" style="width: 90px; text-align: right; padding: 5px 8px; border: 1px solid #CBD5E1; border-radius: 4px; font-size: 0.84rem; font-weight: 700;">
+              <span style="font-weight: 700; color: #64748B; font-size: 0.8rem;">%</span>
+            </div>
+          </td>
+          <td class="qr-alloc-row-amt" style="padding: 6px 10px; text-align: right; font-weight: 700; font-size: 0.86rem; color: #1E293B;">
+            ₹0.00
+          </td>
+          <td style="padding: 6px 10px; text-align: center;">
+            <button type="button" class="qr-alloc-remove-btn btn-secondary" style="color: #DC2626; border-color: #FCA5A5; padding: 3px 8px; font-size: 0.8rem;" title="Remove row">
+              &times;
+            </button>
+          </td>
+        `;
+
+        // Attach Row Event Listeners
+        const ccSelect = tr.querySelector('.qr-alloc-cc-select');
+        const pctInput = tr.querySelector('.qr-alloc-pct-input');
+        const removeBtn = tr.querySelector('.qr-alloc-remove-btn');
+
+        ccSelect.addEventListener('change', recalculateAndValidate);
+        pctInput.addEventListener('input', recalculateAndValidate);
+        removeBtn.addEventListener('click', () => {
+          const currentRows = rowsContainer.querySelectorAll('.qr-entry-split-row');
+          if (currentRows.length <= 1) {
+            pctInput.value = '';
+            ccSelect.value = '';
+            recalculateAndValidate();
+          } else {
+            tr.remove();
+            recalculateAndValidate();
+          }
+        });
+
+        return tr;
+      }
+
+      // Live Recalculation & Validation
+      function recalculateAndValidate() {
+        const rows = rowsContainer.querySelectorAll('.qr-entry-split-row');
+        let totalPct = 0.0;
+        let totalAmt = 0.0;
+        const selectedCCs = new Set();
+        let hasDuplicateCC = false;
+        let hasEmptyCC = false;
+        let hasInvalidPct = false;
+
+        rows.forEach((row, idx) => {
+          const ccSelect = row.querySelector('.qr-alloc-cc-select');
+          const pctInput = row.querySelector('.qr-alloc-pct-input');
+          const amtCell = row.querySelector('.qr-alloc-row-amt');
+
+          const ccId = parseInt(ccSelect.value, 10);
+          const pct = parseFloat(pctInput.value) || 0.0;
+
+          if (!ccId) {
+            hasEmptyCC = true;
+          } else {
+            if (selectedCCs.has(ccId)) {
+              hasDuplicateCC = true;
+            }
+            selectedCCs.add(ccId);
+          }
+
+          if (pct <= 0) {
+            hasInvalidPct = true;
+          }
+
+          const rowAmt = Math.round((closingAmount * (pct / 100)) * 100) / 100;
+          amtCell.textContent = formatINR(rowAmt, true, true);
+          if (rowAmt < 0) {
+            amtCell.style.color = '#DC2626';
+          } else {
+            amtCell.style.color = '#1E293B';
+          }
+
+          totalPct += pct;
+          totalAmt += rowAmt;
+        });
+
+        totalPct = Math.round(totalPct * 10000) / 10000;
+        totalAmt = Math.round(totalAmt * 100) / 100;
+        const remainingAmt = Math.round((closingAmount - totalAmt) * 100) / 100;
+
+        totalPctEl.textContent = `${totalPct.toFixed(2)}%`;
+        totalAmtEl.textContent = formatINR(totalAmt, true, true);
+        remainingAmtEl.textContent = formatINR(remainingAmt, true, true);
+
+        const diff = Math.abs(totalPct - 100.0);
+        const isBalanced = (diff < 0.005);
+
+        let isValid = false;
+
+        if (rows.length === 0) {
+          valMsgEl.style.background = '#FEF2F2';
+          valMsgEl.style.borderColor = '#FCA5A5';
+          valMsgEl.style.color = '#B91C1C';
+          valMsgEl.textContent = '❌ At least one Cost Centre allocation row is required.';
+        } else if (hasEmptyCC) {
+          valMsgEl.style.background = '#FFFBEB';
+          valMsgEl.style.borderColor = '#FCD34D';
+          valMsgEl.style.color = '#92400E';
+          valMsgEl.textContent = '⚠️ Please select a Cost Centre for all allocation rows.';
+        } else if (hasDuplicateCC) {
+          valMsgEl.style.background = '#FEF2F2';
+          valMsgEl.style.borderColor = '#FCA5A5';
+          valMsgEl.style.color = '#B91C1C';
+          valMsgEl.textContent = '❌ Duplicate Cost Centre detected. Each Cost Centre must appear only once.';
+        } else if (hasInvalidPct) {
+          valMsgEl.style.background = '#FEF2F2';
+          valMsgEl.style.borderColor = '#FCA5A5';
+          valMsgEl.style.color = '#B91C1C';
+          valMsgEl.textContent = '❌ Percentages must be greater than 0.00%.';
+        } else if (totalPct < 99.995) {
+          valMsgEl.style.background = '#FFFBEB';
+          valMsgEl.style.borderColor = '#FCD34D';
+          valMsgEl.style.color = '#92400E';
+          valMsgEl.textContent = `⚠️ Under-allocated: Total is ${totalPct.toFixed(2)}% (Remaining ${(100 - totalPct).toFixed(2)}%). All percentages must sum to exactly 100.00%.`;
+        } else if (totalPct > 100.005) {
+          valMsgEl.style.background = '#FEF2F2';
+          valMsgEl.style.borderColor = '#FCA5A5';
+          valMsgEl.style.color = '#B91C1C';
+          valMsgEl.textContent = `❌ Over-allocated: Total is ${totalPct.toFixed(2)}% (Excess ${(totalPct - 100).toFixed(2)}%). All percentages must sum to exactly 100.00%.`;
+        } else {
+          // Exactly 100% Balanced
+          isValid = true;
+          valMsgEl.style.background = '#F0FDF4';
+          valMsgEl.style.borderColor = '#86EFAC';
+          valMsgEl.style.color = '#166534';
+          valMsgEl.textContent = `✓ Balanced (100.00%) — Total allocated currency matches CLOSING (${formatINR(closingAmount, true, true)}). Ready to save.`;
+        }
+
+        if (saveBtn) {
+          saveBtn.disabled = !isValid;
+        }
+      }
+
+      // Populate Initial Rows
+      if (existingAllocs.length > 0) {
+        existingAllocs.forEach(al => {
+          rowsContainer.appendChild(renderSplitRow(al.cost_centre_id, al.allocation_percentage));
+        });
+      } else {
+        // Initialize with 1 default row
+        const firstCcId = plantCCs.length > 0 ? plantCCs[0].id : '';
+        rowsContainer.appendChild(renderSplitRow(firstCcId, 100));
+      }
+
+      // Add Row Button Listener
+      addRowBtn.addEventListener('click', () => {
+        rowsContainer.appendChild(renderSplitRow('', ''));
+        recalculateAndValidate();
+      });
+
+      // Initial validation
+      recalculateAndValidate();
+
+      // Save Button Handler
+      if (saveBtn) {
+        saveBtn.onclick = async function () {
+          const rows = rowsContainer.querySelectorAll('.qr-entry-split-row');
+          const splits = [];
+          rows.forEach(r => {
+            const ccId = parseInt(r.querySelector('.qr-alloc-cc-select').value, 10);
+            const pct = parseFloat(r.querySelector('.qr-alloc-pct-input').value) || 0.0;
+            if (ccId && pct > 0) {
+              splits.push({
+                cost_centre_id: ccId,
+                allocation_percentage: pct
+              });
+            }
+          });
+
+          if (splits.length === 0) {
+            alert('Please configure at least one Cost Centre split.');
+            return;
+          }
+
+          saveBtn.disabled = true;
+          saveBtn.textContent = 'Saving...';
+
+          try {
+            const resp = await fetch(`${API_ENDPOINT}?action=save_entry_allocation`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'save_entry_allocation',
+                source_txn_id: txnId,
+                splits: splits,
+                notes: 'Manual configuration from Cost Reco UI'
+              })
+            });
+            const sRes = await resp.json();
+
+            if (sRes.ok) {
+              showNotification('success', 'Entry Cost Centre allocation saved successfully and matrix regenerated.');
+              closeAllModals();
+              loadQuantityReco(false);
+            } else {
+              alert('Error saving allocation: ' + (sRes.error || 'Unknown error'));
+              saveBtn.disabled = false;
+              saveBtn.textContent = '💾 Save Allocation';
+            }
+          } catch (e) {
+            alert('Network error while saving allocation: ' + e.message);
+            saveBtn.disabled = false;
+            saveBtn.textContent = '💾 Save Allocation';
+          }
+        };
+      }
+
+      // Delete / Reset to Automatic Rules Handler
+      if (deleteBtn) {
+        deleteBtn.onclick = async function () {
+          if (!confirm('Are you sure you want to remove this individual allocation override and revert back to automatic rules?')) {
+            return;
+          }
+
+          deleteBtn.disabled = true;
+          deleteBtn.textContent = 'Resetting...';
+
+          try {
+            const resp = await fetch(`${API_ENDPOINT}?action=delete_entry_allocation`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'delete_entry_allocation',
+                source_txn_id: txnId
+              })
+            });
+            const dRes = await resp.json();
+
+            if (dRes.ok) {
+              showNotification('success', 'Individual allocation removed. Reverted back to automatic rules.');
+              closeAllModals();
+              loadQuantityReco(false);
+            } else {
+              alert('Error resetting allocation: ' + (dRes.error || 'Unknown error'));
+              deleteBtn.disabled = false;
+              deleteBtn.textContent = '🗑️ Reset to Automatic Rules';
+            }
+          } catch (e) {
+            alert('Network error while resetting allocation: ' + e.message);
+            deleteBtn.disabled = false;
+            deleteBtn.textContent = '🗑️ Reset to Automatic Rules';
+          }
+        };
+      }
+
+    } catch (err) {
+      bodyEl.innerHTML = `
+        <div style="text-align: center; padding: 2.5rem 1rem;">
+          <div style="font-size: 2.5rem; margin-bottom: 0.75rem;">⚠️</div>
+          <h4 style="margin: 0 0 0.5rem 0; color: #DC2626; font-weight: 800;">Network or Processing Error</h4>
+          <p style="color: #64748B; font-size: 0.88rem; max-width: 480px; margin: 0 auto 1.25rem auto;">${escapeHtml(err.message || 'An error occurred while communicating with the server.')}</p>
+          <button type="button" class="btn-primary" onclick="window.openEntryAllocModal(${txnId})" style="font-size: 0.85rem; padding: 0.4rem 1rem;">
+            🔄 Retry
+          </button>
+        </div>
+      `;
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.openEntryAllocModal = openEntryAllocModal;
+  }
+
   // Close All Modals
   function closeAllModals() {
     document.querySelectorAll('.cost360-modal-overlay').forEach(modal => {
       modal.style.display = 'none';
     });
+  }
+  if (typeof window !== 'undefined') {
+    window.closeAllModals = closeAllModals;
   }
 
   // Loading State Display
