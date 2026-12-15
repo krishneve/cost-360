@@ -189,7 +189,9 @@ try {
                 echo json_encode(['ok' => false, 'message' => 'No files selected for upload.']);
                 exit;
             }
-            $result = analyzeUploadedFiles($files, $user);
+            $isGroupDataRaw = $_POST['is_group_data'] ?? '0';
+            $isGroupData = in_array(strtolower(trim((string)$isGroupDataRaw)), ['1', 'true', 'yes'], true);
+            $result = analyzeUploadedFiles($files, $user, $isGroupData);
             if (ob_get_length()) ob_clean();
             echo json_encode($result);
             break;
@@ -229,7 +231,35 @@ try {
             $startDate = !empty($_POST['start_date']) ? trim($_POST['start_date']) : null;
             $endDate = !empty($_POST['end_date']) ? trim($_POST['end_date']) : null;
             $periodName = !empty($_POST['period_name']) ? trim($_POST['period_name']) : null;
-            $result = executeDataImport($uploadId, $user, $selectedFileIds, $periodId, $startDate, $endDate, $periodName);
+            $exclusionApproved = in_array(strtolower(trim((string)($_POST['exclusion_approved'] ?? '0'))), ['1', 'true', 'yes'], true);
+            $excludedRowsByFile = null;
+            if (!empty($_POST['excluded_rows'])) {
+                $decodedEx = is_array($_POST['excluded_rows']) ? $_POST['excluded_rows'] : json_decode((string)$_POST['excluded_rows'], true);
+                if (is_array($decodedEx)) {
+                    $excludedRowsByFile = $decodedEx;
+                }
+            }
+            $result = executeDataImport($uploadId, $user, $selectedFileIds, $periodId, $startDate, $endDate, $periodName, $excludedRowsByFile, $exclusionApproved);
+            if (ob_get_length()) ob_clean();
+            echo json_encode($result);
+            break;
+
+        case 'profile_exclusions':
+            $uploadId = (int)($_POST['upload_id'] ?? 0);
+            if (!$uploadId) {
+                if (ob_get_length()) ob_clean();
+                echo json_encode(['ok' => false, 'message' => 'Upload Run ID required.']);
+                exit;
+            }
+            $selectedFileIds = [];
+            if (!empty($_POST['file_ids'])) {
+                if (is_array($_POST['file_ids'])) {
+                    $selectedFileIds = array_map('intval', $_POST['file_ids']);
+                } else {
+                    $selectedFileIds = array_filter(array_map('intval', explode(',', $_POST['file_ids'])));
+                }
+            }
+            $result = getUploadExclusionProfile($uploadId, $selectedFileIds, $user);
             if (ob_get_length()) ob_clean();
             echo json_encode($result);
             break;

@@ -1832,6 +1832,24 @@ if (!function_exists('formatMenuRouteUrl')) {
             <input id="folderInput" type="file" webkitdirectory directory multiple hidden>
           </div>
 
+          <!-- Upload Configuration: Group Data Option -->
+          <div id="groupDataConfigBar" style="margin-top: 1rem; padding: 0.85rem 1.15rem; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem;">
+            <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+              <span style="font-weight: 700; font-size: 0.88rem; color: #0F172A;">Is this Group Data?</span>
+              <span style="font-size: 0.78rem; color: #64748B;">(Enable for hierarchical Balance Sheet / P&amp;L statements with Group Headers)</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 1rem;">
+              <label style="display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; font-size: 0.86rem; font-weight: 600; color: #334155;">
+                <input type="radio" name="is_group_data" id="groupDataNo" value="0" checked style="accent-color: #0284C7; cursor: pointer;">
+                <span>No</span>
+              </label>
+              <label style="display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; font-size: 0.86rem; font-weight: 600; color: #0369A1;">
+                <input type="radio" name="is_group_data" id="groupDataYes" value="1" style="accent-color: #0284C7; cursor: pointer;">
+                <span>Yes</span>
+              </label>
+            </div>
+          </div>
+
           <!-- Queue Container -->
           <div id="fileQueue" class="file-queue-box hidden"></div>
 

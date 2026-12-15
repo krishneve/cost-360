@@ -202,6 +202,8 @@
 
     const formData = new FormData();
     formData.append('action', 'upload');
+    const isGroupChecked = document.querySelector('input[name="is_group_data"]:checked');
+    formData.append('is_group_data', isGroupChecked ? isGroupChecked.value : '0');
     selectedFiles.forEach(file => formData.append('files[]', file));
 
     analyzeBtn.disabled = true;
@@ -317,6 +319,15 @@
       }
       if (file.unexpected_headers && file.unexpected_headers.length > 0) {
         warningPills += `<span style="font-size: 0.72rem; padding: 0.2rem 0.5rem; background: #FEF3C7; color: #D97706; border: 1px solid #FDE68A; border-radius: 4px; font-weight: 600;">Extra: ${file.unexpected_headers.length} cols</span>`;
+      }
+      if (file.group_summary) {
+        if (file.is_group_data) {
+          warningPills += `<span style="font-size: 0.72rem; padding: 0.2rem 0.5rem; background: #EEF2FF; color: #4338CA; border: 1px solid #C7D2FE; border-radius: 4px; font-weight: 700;">Groups: ${Number(file.group_summary.groups_count || 0).toLocaleString()}</span>`;
+        }
+        warningPills += `<span style="font-size: 0.72rem; padding: 0.2rem 0.5rem; background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0; border-radius: 4px; font-weight: 700;">Valid: ${Number(file.group_summary.valid_count || 0).toLocaleString()}</span>`;
+        if ((file.group_summary.excluded_count || 0) > 0) {
+          warningPills += `<span style="font-size: 0.72rem; padding: 0.2rem 0.5rem; background: #FEF2F2; color: #B91C1C; border: 1px solid #FECACA; border-radius: 4px; font-weight: 700;">Exclusions: ${Number(file.group_summary.excluded_count).toLocaleString()}</span>`;
+        }
       }
 
       return `
@@ -757,6 +768,7 @@
       }).join('');
 
       // Sample Data Rows (First 25 Rows)
+      const hasRowTypes = data.some(r => r._row_type);
       let sampleDataHtml = '<div class="c360-empty-preview">Template headers detected &bull; No sample data rows in this sheet.</div>';
       if (data.length > 0) {
         sampleDataHtml = `
@@ -765,16 +777,35 @@
               <thead>
                 <tr>
                   <th>#</th>
+                  ${hasRowTypes ? '<th>Classification</th>' : ''}
                   ${headers.map(h => `<th>${escapeHtml(h)}</th>`).join('')}
                 </tr>
               </thead>
               <tbody>
-                ${data.map((row, idx) => `
-                  <tr>
-                    <td class="c360-sample-idx">${idx + 1}</td>
-                    ${headers.map(h => `<td>${escapeHtml(row[h] || '')}</td>`).join('')}
+                ${data.map((row, idx) => {
+                  let rowBg = '';
+                  let clsBadge = '';
+                  if (hasRowTypes) {
+                    if (row._row_type === 'GROUP_HEADER') {
+                      rowBg = 'background: #EEF2FF; font-weight: 700;';
+                      clsBadge = '<span class="c360-badge c360-badge-purple">GROUP HEADER</span>';
+                    } else if (row._row_type === 'EXCLUDED') {
+                      rowBg = 'background: #FEF2F2; color: #991B1B;';
+                      clsBadge = `<span class="c360-badge c360-badge-red" title="${escapeHtml(row._exclusion_reason || '')}">EXCLUDED: ${escapeHtml(row._exclusion_reason || '')}</span>`;
+                    } else {
+                      clsBadge = row._group_header
+                        ? `<span class="c360-badge c360-badge-green" title="Group: ${escapeHtml(row._group_header)}">VALID (${escapeHtml(row._group_header)})</span>`
+                        : '<span class="c360-badge c360-badge-green">VALID</span>';
+                    }
+                  }
+                  return `
+                  <tr style="${rowBg}">
+                    <td class="c360-sample-idx">${idx + 2}</td>
+                    ${hasRowTypes ? `<td>${clsBadge}</td>` : ''}
+                    ${headers.map(h => `<td>${escapeHtml(row[h] !== undefined && row[h] !== null ? String(row[h]) : '')}</td>`).join('')}
                   </tr>
-                `).join('')}
+                `;
+                }).join('')}
               </tbody>
             </table>
           </div>
@@ -1068,6 +1099,19 @@
             </div>
 
             <!-- PRE-FLIGHT RECORD PROFILING BANNER -->
+            ${result.group_summary ? `
+              <div style="background: #EEF2FF; border-bottom: 1px solid #C7D2FE; padding: 0.65rem 1.75rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem;">
+                <div style="display: flex; align-items: center; gap: 0.75rem; font-size: 0.82rem; flex-wrap: wrap;">
+                  <strong style="color: #3730A3;">${result.is_group_data ? 'Group Data Profiling:' : 'Account &amp; Total Row Profiling:'}</strong>
+                  ${result.is_group_data ? `<span class="c360-badge c360-badge-purple">Identified Groups: ${(result.group_summary.groups_count || 0).toLocaleString()}</span>` : ''}
+                  <span class="c360-badge c360-badge-green">Valid Account Records: ${(result.group_summary.valid_count || 0).toLocaleString()}</span>
+                  <span class="c360-badge ${result.group_summary.excluded_count > 0 ? 'c360-badge-red' : 'c360-badge-gray'}">Rows Requiring Exclusion: ${(result.group_summary.excluded_count || 0).toLocaleString()}</span>
+                </div>
+                <div style="font-size: 0.76rem; color: #4338CA; font-weight: 600;">
+                  ${result.is_group_data ? 'Group headers assign child accounts &bull; Headers not imported as transactions' : 'Group Data = No'}
+                </div>
+              </div>
+            ` : ''}
             <div style="background: #F8FAFC; border-bottom: 1px solid #E2E8F0; padding: 0.75rem 1.75rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem;">
               <div style="display: flex; align-items: center; gap: 0.85rem; font-size: 0.84rem; flex-wrap: wrap;">
                 <strong style="color: #0F172A;">Pre-flight Record Profiling:</strong>
@@ -1733,6 +1777,12 @@
                 <div style="font-size: 0.72rem; color: ${hasErrors ? '#991B1B' : '#64748B'}; font-weight: 700; text-transform: uppercase;">Failed</div>
                 <div style="font-size: 1.4rem; color: ${hasErrors ? '#DC2626' : '#64748B'}; font-weight: 800; margin-top: 0.2rem;">${(result.failed || 0).toLocaleString()}</div>
               </div>
+              ${(result.excluded || 0) > 0 ? `
+                <div style="background: #FEF3C7; border: 1px solid #FDE68A; border-radius: 8px; padding: 0.75rem; text-align: center;">
+                  <div style="font-size: 0.72rem; color: #92400E; font-weight: 700; text-transform: uppercase;">Excluded (Approved)</div>
+                  <div style="font-size: 1.4rem; color: #B45309; font-weight: 800; margin-top: 0.2rem;">${(result.excluded || 0).toLocaleString()}</div>
+                </div>
+              ` : ''}
             </div>
 
             ${hasErrors ? `
@@ -1786,6 +1836,177 @@
   }
   window.showImportSummaryModal = showImportSummaryModal;
 
+  function showExclusionConfirmationModal(profileRes, selectedIds, onApprove) {
+    ensureModalStyles();
+    document.querySelectorAll('.c360-modal-backdrop').forEach(el => el.remove());
+
+    const excludedRows = profileRes.excluded_rows || [];
+    const uniqueSheets = [...new Set(excludedRows.map(r => r.sheet_name || 'Main Sheet'))];
+    const showSheetCol = uniqueSheets.length > 1;
+    const sheetOpts = uniqueSheets.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+
+    window.c360FilterExcludedRows = function() {
+      const sheetVal = document.getElementById('c360-excl-sheet-filter')?.value || 'ALL';
+      const rows = document.querySelectorAll('#c360-excl-tbody tr');
+      let vis = 0;
+      rows.forEach(tr => {
+        const s = tr.getAttribute('data-sheet') || '';
+        if (sheetVal === 'ALL' || s === sheetVal) {
+          tr.style.display = '';
+          vis++;
+        } else {
+          tr.style.display = 'none';
+        }
+      });
+      const cnt = document.getElementById('c360-excl-visible-count');
+      if (cnt) cnt.textContent = vis.toLocaleString();
+    };
+
+    const rowsHtml = excludedRows.map(r => `
+      <tr style="border-bottom: 1px solid #F1F5F9; font-size: 0.82rem;" data-sheet="${escapeHtml(r.sheet_name || 'Main Sheet')}">
+        ${showSheetCol ? `<td style="padding: 0.5rem 0.75rem; font-weight: 600; color: #334155;">${escapeHtml(r.sheet_name || '')}</td>` : ''}
+        <td style="padding: 0.5rem 0.75rem; font-weight: 700; color: #0F172A; white-space: nowrap;">Row ${escapeHtml(String(r.excel_row))}</td>
+        <td style="padding: 0.5rem 0.75rem; font-family: monospace;">${escapeHtml(r.account_code || '')}</td>
+        <td style="padding: 0.5rem 0.75rem;">${escapeHtml(r.description || '')}</td>
+        <td style="padding: 0.5rem 0.75rem; text-align: right;">${escapeHtml(r.opening || '')}</td>
+        <td style="padding: 0.5rem 0.75rem; text-align: right;">${escapeHtml(r.debit || '')}</td>
+        <td style="padding: 0.5rem 0.75rem; text-align: right;">${escapeHtml(r.credit || '')}</td>
+        <td style="padding: 0.5rem 0.75rem; text-align: right;">${escapeHtml(r.closing || '')}</td>
+        <td style="padding: 0.5rem 0.75rem; white-space: nowrap;">
+          <span class="c360-badge ${r.reason === 'Grand Total Row' || r.reason === 'Subtotal Row' ? 'c360-badge-amber' : 'c360-badge-red'}">${escapeHtml(r.reason || 'Excluded')}</span>
+        </td>
+      </tr>
+    `).join('');
+
+    const modalHtml = `
+      <div id="c360-exclusion-modal-root" class="c360-modal-backdrop">
+        <div class="c360-preview-dialog" onclick="event.stopPropagation()" style="max-width: 1120px; max-height: 90vh;">
+          <div class="c360-modal-head" style="background: linear-gradient(135deg, #92400E 0%, #B45309 100%);">
+            <div>
+              <h3 class="c360-modal-title">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                Rows Requiring Exclusion
+              </h3>
+              <div class="c360-modal-meta-row">
+                ${profileRes.is_group_data ? `<span class="c360-chip" style="background: rgba(255,255,255,0.2); color: #FFF;">Identified Groups: <strong>${(profileRes.groups_count || 0).toLocaleString()}</strong></span>` : ''}
+                <span class="c360-chip" style="background: rgba(255,255,255,0.2); color: #FFF;">Valid Account Records: <strong>${(profileRes.valid_count || 0).toLocaleString()}</strong></span>
+                <span class="c360-chip" style="background: rgba(255,255,255,0.2); color: #FFF;">Rows Requiring Exclusion: <strong>${excludedRows.length.toLocaleString()}</strong></span>
+              </div>
+            </div>
+            <button class="c360-btn-close" id="c360-excl-close-x">&times;</button>
+          </div>
+
+          <div class="c360-modal-body" style="padding: 1.25rem 1.75rem;">
+            <div style="background: #FFFBEB; border: 1.5px solid #FCD34D; border-radius: 8px; padding: 0.9rem 1.15rem; margin-bottom: 1rem; color: #92400E; font-size: 0.86rem; line-height: 1.5;">
+              We identified rows with missing Account Codes or Descriptions, including subtotal and total rows. These rows cannot be imported as regular account records. Please review and confirm whether you want to exclude them.
+            </div>
+
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 0.5rem;">
+              <div style="font-size: 0.84rem; color: #475569; font-weight: 600;">
+                Showing <strong id="c360-excl-visible-count" style="color: #B45309;">${excludedRows.length.toLocaleString()}</strong> row(s) requiring exclusion
+              </div>
+              ${showSheetCol ? `
+                <div style="display: flex; align-items: center; gap: 0.5rem;">
+                  <label style="font-size: 0.8rem; color: #64748B; font-weight: 600;">Worksheet:</label>
+                  <select id="c360-excl-sheet-filter" class="c360-mapping-select" style="width: auto; padding: 0.35rem 0.7rem;" onchange="window.c360FilterExcludedRows()">
+                    <option value="ALL">All Worksheets (${excludedRows.length})</option>
+                    ${sheetOpts}
+                  </select>
+                </div>
+              ` : ''}
+            </div>
+
+            <div class="c360-table-card" style="margin-bottom: 0; max-height: 380px; overflow-y: auto;">
+              <table class="c360-sample-table" style="width: 100%; border-collapse: collapse;">
+                <thead>
+                  <tr>
+                    ${showSheetCol ? '<th>Worksheet</th>' : ''}
+                    <th>Excel Row</th>
+                    <th>Account Code</th>
+                    <th>Description</th>
+                    <th style="text-align: right;">Opening</th>
+                    <th style="text-align: right;">Debit</th>
+                    <th style="text-align: right;">Credit</th>
+                    <th style="text-align: right;">Closing</th>
+                    <th>Reason</th>
+                  </tr>
+                </thead>
+                <tbody id="c360-excl-tbody">
+                  ${rowsHtml}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="c360-modal-foot">
+            <div style="font-size: 0.82rem; color: #64748B;">
+              Original uploaded file remains unchanged. Only valid account records will be imported.
+            </div>
+            <div class="c360-foot-actions">
+              <button type="button" class="c360-btn-ghost" id="c360-excl-cancel-btn">Cancel Import</button>
+              <button type="button" class="c360-btn-approve" id="c360-excl-approve-btn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>
+                Skip Identified Rows and Continue (${excludedRows.length.toLocaleString()} Excluded)
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.body.insertAdjacentHTML('beforeend', modalHtml);
+    const root = document.getElementById('c360-exclusion-modal-root');
+    const closeCancel = () => { if (root) root.remove(); };
+    document.getElementById('c360-excl-close-x')?.addEventListener('click', closeCancel);
+    document.getElementById('c360-excl-cancel-btn')?.addEventListener('click', closeCancel);
+    document.getElementById('c360-excl-approve-btn')?.addEventListener('click', () => {
+      if (root) root.remove();
+      onApprove();
+    });
+  }
+
+  async function runFinalImport(selectedIds, exclusionApproved = false) {
+    importBtn.disabled = true;
+    importBtn.innerHTML = '<span class="spinner"></span> Importing to Customer DB...';
+
+    try {
+      const formData = new FormData();
+      formData.append('action', 'import');
+      formData.append('upload_id', currentUploadRunId);
+      if (exclusionApproved) {
+        formData.append('exclusion_approved', '1');
+      }
+      if (activePeriod && activePeriod.period_id) {
+        formData.append('preview_period_id', activePeriod.period_id);
+        formData.append('period_id', activePeriod.period_id);
+      }
+
+      selectedIds.forEach(id => formData.append('file_ids[]', id));
+
+      const response = await fetch('api/upload_api.php', { method: 'POST', body: formData });
+      const result = await response.json();
+
+      importBtn.disabled = false;
+      importBtn.innerHTML = `Confirm & Import (${selectedIds.length} Selected)`;
+
+      if (!result.ok) {
+        showImportFailureModal(
+          'Import Execution Failed',
+          result.message || 'Import failed.',
+          result.upload_id || currentUploadRunId,
+          result.violations || null
+        );
+        return;
+      }
+
+      showImportSummaryModal(result, result.upload_id || currentUploadRunId);
+    } catch (err) {
+      importBtn.disabled = false;
+      importBtn.innerHTML = `Confirm & Import (${selectedIds.length} Selected)`;
+      showImportFailureModal('Import Execution Error', err.message, currentUploadRunId);
+    }
+  }
+
   async function executeImport() {
     if (!currentUploadRunId) return alert('No active upload run found to import.');
 
@@ -1827,6 +2048,39 @@
       }
     }
 
+    const needsExclusionCheck = analyzedWorksheets.some(f =>
+      selectedIds.includes(String(f.id)) && (f.is_group_data || String(f.target_table || '').toLowerCase() === 'trial_balance')
+    );
+
+    if (needsExclusionCheck) {
+      importBtn.disabled = true;
+      importBtn.innerHTML = '<span class="spinner"></span> Checking Rows for Exclusion...';
+      try {
+        const fd = new FormData();
+        fd.append('action', 'profile_exclusions');
+        fd.append('upload_id', currentUploadRunId);
+        selectedIds.forEach(id => fd.append('file_ids[]', id));
+
+        const res = await fetch('api/upload_api.php', { method: 'POST', body: fd });
+        const profileRes = await res.json();
+
+        importBtn.disabled = false;
+        importBtn.innerHTML = `Confirm & Import (${selectedIds.length} Selected)`;
+
+        if (profileRes.ok && (profileRes.excluded_count || 0) > 0) {
+          showExclusionConfirmationModal(profileRes, selectedIds, () => {
+            runFinalImport(selectedIds, true);
+          });
+          return;
+        }
+      } catch (err) {
+        importBtn.disabled = false;
+        importBtn.innerHTML = `Confirm & Import (${selectedIds.length} Selected)`;
+        showImportFailureModal('Exclusion Profiling Error', err.message, currentUploadRunId);
+        return;
+      }
+    }
+
     const confirmMsg = hasTxSelected 
       ? `Are you sure you want to import ${selectedIds.length} worksheet(s) using the active accounting period "${activePeriod.period_name}" (${formatDisplayRange(activePeriod.start_date, activePeriod.end_date)}) into your dedicated Customer Database?\n\nMaster data will be upserted idempotently, and period-dependent transactions will be scoped to the active global period.`
       : `Are you sure you want to import ${selectedIds.length} master data worksheet(s) into your dedicated Customer Database?\n\nMaster data records will be inserted or updated idempotently.`;
@@ -1835,42 +2089,7 @@
       return;
     }
 
-    importBtn.disabled = true;
-    importBtn.innerHTML = '<span class="spinner"></span> Importing to Customer DB...';
-
-    try {
-      const formData = new FormData();
-      formData.append('action', 'import');
-      formData.append('upload_id', currentUploadRunId);
-      if (activePeriod && activePeriod.period_id) {
-        formData.append('preview_period_id', activePeriod.period_id);
-        formData.append('period_id', activePeriod.period_id);
-      }
-
-      selectedIds.forEach(id => formData.append('file_ids[]', id));
-
-      const response = await fetch('api/upload_api.php', { method: 'POST', body: formData });
-      const result = await response.json();
-
-      importBtn.disabled = false;
-      importBtn.innerHTML = `Confirm & Import (${selectedIds.length} Selected)`;
-
-      if (!result.ok) {
-        showImportFailureModal(
-          'Import Execution Failed',
-          result.message || 'Import failed.',
-          result.upload_id || currentUploadRunId,
-          result.violations || null
-        );
-        return;
-      }
-
-      showImportSummaryModal(result, result.upload_id || currentUploadRunId);
-    } catch (err) {
-      importBtn.disabled = false;
-      importBtn.innerHTML = `Confirm & Import (${selectedIds.length} Selected)`;
-      showImportFailureModal('Import Execution Error', err.message, currentUploadRunId);
-    }
+    await runFinalImport(selectedIds, false);
   }
 
   async function openFinancialReconciliationModal(tolerance = 0.00) {
