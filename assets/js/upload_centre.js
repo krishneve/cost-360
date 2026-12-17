@@ -202,8 +202,6 @@
 
     const formData = new FormData();
     formData.append('action', 'upload');
-    const isGroupChecked = document.querySelector('input[name="is_group_data"]:checked');
-    formData.append('is_group_data', isGroupChecked ? isGroupChecked.value : '0');
     selectedFiles.forEach(file => formData.append('files[]', file));
 
     analyzeBtn.disabled = true;
@@ -320,15 +318,7 @@
       if (file.unexpected_headers && file.unexpected_headers.length > 0) {
         warningPills += `<span style="font-size: 0.72rem; padding: 0.2rem 0.5rem; background: #FEF3C7; color: #D97706; border: 1px solid #FDE68A; border-radius: 4px; font-weight: 600;">Extra: ${file.unexpected_headers.length} cols</span>`;
       }
-      if (file.group_summary) {
-        if (file.is_group_data) {
-          warningPills += `<span style="font-size: 0.72rem; padding: 0.2rem 0.5rem; background: #EEF2FF; color: #4338CA; border: 1px solid #C7D2FE; border-radius: 4px; font-weight: 700;">Groups: ${Number(file.group_summary.groups_count || 0).toLocaleString()}</span>`;
-        }
-        warningPills += `<span style="font-size: 0.72rem; padding: 0.2rem 0.5rem; background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0; border-radius: 4px; font-weight: 700;">Valid: ${Number(file.group_summary.valid_count || 0).toLocaleString()}</span>`;
-        if ((file.group_summary.excluded_count || 0) > 0) {
-          warningPills += `<span style="font-size: 0.72rem; padding: 0.2rem 0.5rem; background: #FEF2F2; color: #B91C1C; border: 1px solid #FECACA; border-radius: 4px; font-weight: 700;">Exclusions: ${Number(file.group_summary.excluded_count).toLocaleString()}</span>`;
-        }
-      }
+      let groupPillsHtml = renderGroupPillsHtml(file);
 
       return `
         <div class="analysis-result-card" style="display: flex; align-items: center; justify-content: space-between; padding: 1rem 1.25rem; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); margin-bottom: 0.75rem; gap: 1rem;">
@@ -353,7 +343,16 @@
               <span style="color: #CBD5E1;">&bull;</span>
               <span><strong>${file.columns}</strong> cols</span>
               ${warningPills}
+              <span id="groupPills_${file.id}" style="display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">${groupPillsHtml}</span>
             </div>
+          </div>
+
+          <!-- WORKSHEET-LEVEL GROUP DATA TOGGLE -->
+          <div style="display: flex; align-items: center; padding: 0.4rem 0.7rem; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 6px; white-space: nowrap;">
+            <label for="groupDataToggle_${file.id}" style="display: inline-flex; align-items: center; gap: 0.45rem; cursor: pointer; font-size: 0.78rem; font-weight: 600; color: #0F172A; margin: 0;">
+              <input type="checkbox" id="groupDataToggle_${file.id}" ${file.is_group_data ? 'checked' : ''} onchange="onWorksheetGroupDataChange(this, ${file.id})" style="width: 15px; height: 15px; accent-color: #4F46E5; cursor: pointer;">
+              <span>Is this worksheet Group Data?</span>
+            </label>
           </div>
 
           <!-- SINGLE TARGET DATASET CONTROL -->
@@ -375,6 +374,51 @@
 
     queueContainer.innerHTML = warningHtml + periodInfoHtml + headerBarHtml + cardsHtml;
   }
+
+  function renderGroupPillsHtml(file) {
+    if (!file || !file.group_summary) return '';
+    let html = '';
+    if (file.is_group_data) {
+      html += `<span style="font-size: 0.72rem; padding: 0.2rem 0.5rem; background: #EEF2FF; color: #4338CA; border: 1px solid #C7D2FE; border-radius: 4px; font-weight: 700;">Groups: ${Number(file.group_summary.groups_count || 0).toLocaleString()}</span>`;
+    }
+    html += `<span style="font-size: 0.72rem; padding: 0.2rem 0.5rem; background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0; border-radius: 4px; font-weight: 700;">Valid: ${Number(file.group_summary.valid_count || 0).toLocaleString()}</span>`;
+    if ((file.group_summary.excluded_count || 0) > 0) {
+      html += `<span style="font-size: 0.72rem; padding: 0.2rem 0.5rem; background: #FEF2F2; color: #B91C1C; border: 1px solid #FECACA; border-radius: 4px; font-weight: 700;">Exclusions: ${Number(file.group_summary.excluded_count).toLocaleString()}</span>`;
+    }
+    return html;
+  }
+
+  async function onWorksheetGroupDataChange(checkboxEl, fileId) {
+    const isGroup = Boolean(checkboxEl && checkboxEl.checked);
+    const fIdx = analyzedWorksheets.findIndex(f => f.id == fileId);
+    if (fIdx !== -1) {
+      analyzedWorksheets[fIdx].is_group_data = isGroup;
+    }
+
+    const pillsEl = $(`#groupPills_${fileId}`);
+    if (pillsEl) {
+      pillsEl.innerHTML = '<span style="font-size: 0.72rem; color: #64748B;">Updating...</span>';
+    }
+
+    try {
+      const fd = new FormData();
+      fd.append('action', 'update_group_data');
+      fd.append('file_id', fileId);
+      fd.append('is_group_data', isGroup ? '1' : '0');
+      const res = await fetch('api/upload_api.php', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (data.ok && fIdx !== -1) {
+        analyzedWorksheets[fIdx].is_group_data = Boolean(data.is_group_data);
+        analyzedWorksheets[fIdx].group_summary = data.group_summary;
+        if (pillsEl) {
+          pillsEl.innerHTML = renderGroupPillsHtml(analyzedWorksheets[fIdx]);
+        }
+      }
+    } catch (e) {
+      console.error('Failed to update worksheet Group Data setting:', e);
+    }
+  }
+  window.onWorksheetGroupDataChange = onWorksheetGroupDataChange;
 
   function toggleSelectAllSheets(masterCheckbox) {
     const checkboxes = $$('.sheet-checkbox');
@@ -1836,106 +1880,209 @@
   }
   window.showImportSummaryModal = showImportSummaryModal;
 
+  function formatDynamicNumeric(val) {
+    if (val === null || val === undefined || isNaN(Number(val))) return '—';
+    const num = Number(val);
+    const hasDecimals = Math.abs(num - Math.trunc(num)) > 0.00001;
+    return num.toLocaleString('en-IN', {
+      minimumFractionDigits: hasDecimals ? 2 : 0,
+      maximumFractionDigits: 4
+    });
+  }
+
   function showExclusionConfirmationModal(profileRes, selectedIds, onApprove) {
     ensureModalStyles();
     document.querySelectorAll('.c360-modal-backdrop').forEach(el => el.remove());
 
+    const worksheets = profileRes.worksheet_summaries || [];
     const excludedRows = profileRes.excluded_rows || [];
-    const uniqueSheets = [...new Set(excludedRows.map(r => r.sheet_name || 'Main Sheet'))];
-    const showSheetCol = uniqueSheets.length > 1;
-    const sheetOpts = uniqueSheets.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+    let activeSheetIdx = 0;
 
-    window.c360FilterExcludedRows = function() {
-      const sheetVal = document.getElementById('c360-excl-sheet-filter')?.value || 'ALL';
-      const rows = document.querySelectorAll('#c360-excl-tbody tr');
-      let vis = 0;
-      rows.forEach(tr => {
-        const s = tr.getAttribute('data-sheet') || '';
-        if (sheetVal === 'ALL' || s === sheetVal) {
-          tr.style.display = '';
-          vis++;
-        } else {
-          tr.style.display = 'none';
+    function renderWorksheetView(idx) {
+      const ws = worksheets[idx] || null;
+      const bodyEl = document.getElementById('c360-excl-dynamic-body');
+      if (!bodyEl) return;
+
+      if (!ws) {
+        bodyEl.innerHTML = '<div style="padding: 1.5rem; text-align: center; color: #64748B;">No worksheet details available.</div>';
+        return;
+      }
+
+      const colSummaries = ws.column_summaries || [];
+      const breakdown = ws.exclusion_breakdown || {};
+      const dispCols = ws.display_columns || [];
+      const wsExcluded = ws.excluded_rows || [];
+
+      // 1. Worksheet Information
+      const wsInfoHtml = `
+        <div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; padding: 0.75rem 1rem; margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+          <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+            <strong style="color: #0F172A; font-size: 0.9rem;">Worksheet: ${escapeHtml(ws.sheet_name)}</strong>
+            <span class="c360-badge ${ws.is_group_data ? 'c360-badge-purple' : 'c360-badge-gray'}">
+              Group Data: ${ws.is_group_data ? 'YES' : 'NO'}
+            </span>
+            <span class="c360-badge c360-badge-cyan">Total Data Rows: ${Number(ws.total_rows || 0).toLocaleString()}</span>
+            <span class="c360-badge c360-badge-gray">Detected Columns: ${colSummaries.length}</span>
+          </div>
+          <div style="font-size: 0.78rem; color: #64748B; font-weight: 600;">
+            Target: <code>${escapeHtml(ws.target_table || 'trial_balance')}</code>
+          </div>
+        </div>
+      `;
+
+      // 2. Transposed Dynamic Column-Wise Summary (Importable Records Only)
+      const colHeaderCellsHtml = colSummaries.map(cs => {
+        const align = cs.data_type === 'numeric' ? 'text-align: right;' : 'text-align: left;';
+        return `<th style="${align} white-space: nowrap;">${escapeHtml(cs.column_name)}</th>`;
+      }).join('');
+
+      const colValueCellsHtml = colSummaries.map(cs => {
+        if (cs.data_type === 'numeric') {
+          const totalNum = Number(cs.total || 0);
+          const totalColor = totalNum < 0 ? '#DC2626' : '#0F172A';
+          return `<td style="padding: 0.65rem 0.85rem; text-align: right; font-weight: 700; color: ${totalColor}; font-variant-numeric: tabular-nums; white-space: nowrap;">${formatDynamicNumeric(cs.total)}</td>`;
         }
-      });
-      const cnt = document.getElementById('c360-excl-visible-count');
-      if (cnt) cnt.textContent = vis.toLocaleString();
-    };
+        const unit = cs.data_type === 'date' ? 'dates' : 'records';
+        return `<td style="padding: 0.65rem 0.85rem; text-align: left; font-weight: 600; color: #334155; white-space: nowrap;">${Number(cs.count || 0).toLocaleString('en-IN')} ${unit}</td>`;
+      }).join('');
 
-    const rowsHtml = excludedRows.map(r => `
-      <tr style="border-bottom: 1px solid #F1F5F9; font-size: 0.82rem;" data-sheet="${escapeHtml(r.sheet_name || 'Main Sheet')}">
-        ${showSheetCol ? `<td style="padding: 0.5rem 0.75rem; font-weight: 600; color: #334155;">${escapeHtml(r.sheet_name || '')}</td>` : ''}
-        <td style="padding: 0.5rem 0.75rem; font-weight: 700; color: #0F172A; white-space: nowrap;">Row ${escapeHtml(String(r.excel_row))}</td>
-        <td style="padding: 0.5rem 0.75rem; font-family: monospace;">${escapeHtml(r.account_code || '')}</td>
-        <td style="padding: 0.5rem 0.75rem;">${escapeHtml(r.description || '')}</td>
-        <td style="padding: 0.5rem 0.75rem; text-align: right;">${escapeHtml(r.opening || '')}</td>
-        <td style="padding: 0.5rem 0.75rem; text-align: right;">${escapeHtml(r.debit || '')}</td>
-        <td style="padding: 0.5rem 0.75rem; text-align: right;">${escapeHtml(r.credit || '')}</td>
-        <td style="padding: 0.5rem 0.75rem; text-align: right;">${escapeHtml(r.closing || '')}</td>
-        <td style="padding: 0.5rem 0.75rem; white-space: nowrap;">
-          <span class="c360-badge ${r.reason === 'Grand Total Row' || r.reason === 'Subtotal Row' ? 'c360-badge-amber' : 'c360-badge-red'}">${escapeHtml(r.reason || 'Excluded')}</span>
-        </td>
-      </tr>
-    `).join('');
+      const dynSummaryHtml = `
+        <div style="margin-bottom: 1.15rem;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+            <h4 class="c360-section-heading" style="font-size: 0.9rem;">📊 Dynamic Column-Wise Summary (Importable Records Only)</h4>
+            <span style="font-size: 0.75rem; color: #64748B;">Calculated from valid, importable records only</span>
+          </div>
+          <div class="c360-table-card" style="margin-bottom: 0; overflow-x: auto;">
+            <table class="c360-sample-table" style="width: 100%; border-collapse: collapse;">
+              <thead>
+                <tr>
+                  ${colHeaderCellsHtml || '<th>No Columns Detected</th>'}
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  ${colValueCellsHtml || '<td style="text-align:center; padding:1rem; color:#64748B;">No data available.</td>'}
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+
+      // 3. Exclusion Summary
+      const exclSummaryHtml = `
+        <div style="margin-bottom: 1.15rem;">
+          <h4 class="c360-section-heading" style="font-size: 0.9rem; margin-bottom: 0.5rem;">🛡️ Exclusion Summary</h4>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 0.6rem;">
+            <div style="background: #ECFDF5; border: 1px solid #A7F3D0; border-radius: 8px; padding: 0.6rem 0.75rem;">
+              <div style="font-size: 0.7rem; color: #065F46; font-weight: 700; text-transform: uppercase;">Valid Rows</div>
+              <div style="font-size: 1.15rem; color: #047857; font-weight: 800;">${Number(breakdown.valid_rows || 0).toLocaleString()}</div>
+            </div>
+            ${ws.is_group_data ? `
+              <div style="background: #EEF2FF; border: 1px solid #C7D2FE; border-radius: 8px; padding: 0.6rem 0.75rem;">
+                <div style="font-size: 0.7rem; color: #3730A3; font-weight: 700; text-transform: uppercase;">Group Headers</div>
+                <div style="font-size: 1.15rem; color: #4338CA; font-weight: 800;">${Number(breakdown.group_header_rows || 0).toLocaleString()}</div>
+              </div>
+            ` : ''}
+            <div style="background: #FEF2F2; border: 1px solid #FECACA; border-radius: 8px; padding: 0.6rem 0.75rem;">
+              <div style="font-size: 0.7rem; color: #991B1B; font-weight: 700; text-transform: uppercase;">Missing Code/Desc</div>
+              <div style="font-size: 1.15rem; color: #DC2626; font-weight: 800;">${Number(breakdown.missing_acc_or_desc || 0).toLocaleString()}</div>
+            </div>
+            <div style="background: #FFFBEB; border: 1px solid #FDE68A; border-radius: 8px; padding: 0.6rem 0.75rem;">
+              <div style="font-size: 0.7rem; color: #92400E; font-weight: 700; text-transform: uppercase;">Subtotal Rows</div>
+              <div style="font-size: 1.15rem; color: #B45309; font-weight: 800;">${Number(breakdown.subtotal_rows || 0).toLocaleString()}</div>
+            </div>
+            <div style="background: #FFFBEB; border: 1px solid #FDE68A; border-radius: 8px; padding: 0.6rem 0.75rem;">
+              <div style="font-size: 0.7rem; color: #92400E; font-weight: 700; text-transform: uppercase;">Grand Total Rows</div>
+              <div style="font-size: 1.15rem; color: #B45309; font-weight: 800;">${Number(breakdown.grand_total_rows || 0).toLocaleString()}</div>
+            </div>
+            <div style="background: #FEF2F2; border: 1.5px solid #FCA5A5; border-radius: 8px; padding: 0.6rem 0.75rem;">
+              <div style="font-size: 0.7rem; color: #7F1D1D; font-weight: 700; text-transform: uppercase;">Total Excluded</div>
+              <div style="font-size: 1.15rem; color: #B91C1C; font-weight: 800;">${Number(breakdown.total_excluded_rows || 0).toLocaleString()}</div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      // 4. Dynamic Excluded Rows Table
+      const exclTableRowsHtml = wsExcluded.map(r => {
+        const vals = Array.isArray(r.raw_values) ? r.raw_values : [];
+        return `
+          <tr style="border-bottom: 1px solid #F1F5F9; font-size: 0.82rem;">
+            <td style="padding: 0.5rem 0.75rem; font-weight: 700; color: #0F172A; white-space: nowrap;">Row ${escapeHtml(String(r.excel_row))}</td>
+            ${dispCols.map((_, cIdx) => `<td style="padding: 0.5rem 0.75rem; white-space: nowrap;">${escapeHtml(vals[cIdx] !== undefined && vals[cIdx] !== null ? String(vals[cIdx]) : '')}</td>`).join('')}
+            <td style="padding: 0.5rem 0.75rem; white-space: nowrap;">
+              <span class="c360-badge ${r.reason === 'Grand Total Row' || r.reason === 'Subtotal Row' ? 'c360-badge-amber' : 'c360-badge-red'}">${escapeHtml(r.reason || 'Excluded')}</span>
+            </td>
+          </tr>
+        `;
+      }).join('');
+
+      const exclTableHtml = `
+        <div>
+          <h4 class="c360-section-heading" style="font-size: 0.9rem; margin-bottom: 0.5rem;">📋 Excluded Rows (${wsExcluded.length.toLocaleString()})</h4>
+          <div class="c360-table-card" style="margin-bottom: 0; overflow-x: auto; max-height: 280px;">
+            <table class="c360-sample-table" style="width: 100%; border-collapse: collapse;">
+              <thead>
+                <tr>
+                  <th>Excel Row</th>
+                  ${dispCols.map(dc => `<th>${escapeHtml(dc.name)}</th>`).join('')}
+                  <th>Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${exclTableRowsHtml || '<tr><td colspan="' + (dispCols.length + 2) + '" style="text-align:center; padding:1rem; color:#64748B;">No rows require exclusion in this worksheet.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+
+      bodyEl.innerHTML = wsInfoHtml + dynSummaryHtml + exclSummaryHtml + exclTableHtml;
+    }
+
+    const sheetTabsHtml = worksheets.length > 1 ? `
+      <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 1rem; flex-wrap: wrap;">
+        <span style="font-size: 0.8rem; font-weight: 700; color: #475569;">Worksheets (${worksheets.length}):</span>
+        ${worksheets.map((ws, i) => `
+          <button type="button" class="c360-filter-tab ${i === 0 ? 'active' : ''}" data-ws-idx="${i}" onclick="window.c360SelectExclWorksheet(${i}, this)">
+            ${escapeHtml(ws.sheet_name)} (${ws.excluded_count} excl)
+          </button>
+        `).join('')}
+      </div>
+    ` : '';
+
+    window.c360SelectExclWorksheet = function(idx, btn) {
+      activeSheetIdx = idx;
+      document.querySelectorAll('#c360-exclusion-modal-root .c360-filter-tab').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      renderWorksheetView(idx);
+    };
 
     const modalHtml = `
       <div id="c360-exclusion-modal-root" class="c360-modal-backdrop">
-        <div class="c360-preview-dialog" onclick="event.stopPropagation()" style="max-width: 1120px; max-height: 90vh;">
+        <div class="c360-preview-dialog" onclick="event.stopPropagation()" style="max-width: 1160px; max-height: 92vh;">
           <div class="c360-modal-head" style="background: linear-gradient(135deg, #92400E 0%, #B45309 100%);">
             <div>
               <h3 class="c360-modal-title">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                Rows Requiring Exclusion
+                Rows Requiring Exclusion &amp; Column Summary
               </h3>
               <div class="c360-modal-meta-row">
-                ${profileRes.is_group_data ? `<span class="c360-chip" style="background: rgba(255,255,255,0.2); color: #FFF;">Identified Groups: <strong>${(profileRes.groups_count || 0).toLocaleString()}</strong></span>` : ''}
+                <span class="c360-chip" style="background: rgba(255,255,255,0.2); color: #FFF;">Identified Groups: <strong>${(profileRes.groups_count || 0).toLocaleString()}</strong></span>
                 <span class="c360-chip" style="background: rgba(255,255,255,0.2); color: #FFF;">Valid Account Records: <strong>${(profileRes.valid_count || 0).toLocaleString()}</strong></span>
-                <span class="c360-chip" style="background: rgba(255,255,255,0.2); color: #FFF;">Rows Requiring Exclusion: <strong>${excludedRows.length.toLocaleString()}</strong></span>
+                <span class="c360-chip" style="background: rgba(255,255,255,0.2); color: #FFF;">Total Excluded Rows: <strong>${excludedRows.length.toLocaleString()}</strong></span>
               </div>
             </div>
             <button class="c360-btn-close" id="c360-excl-close-x">&times;</button>
           </div>
 
           <div class="c360-modal-body" style="padding: 1.25rem 1.75rem;">
-            <div style="background: #FFFBEB; border: 1.5px solid #FCD34D; border-radius: 8px; padding: 0.9rem 1.15rem; margin-bottom: 1rem; color: #92400E; font-size: 0.86rem; line-height: 1.5;">
-              We identified rows with missing Account Codes or Descriptions, including subtotal and total rows. These rows cannot be imported as regular account records. Please review and confirm whether you want to exclude them.
+            <div style="background: #FFFBEB; border: 1.5px solid #FCD34D; border-radius: 8px; padding: 0.8rem 1.1rem; margin-bottom: 1rem; color: #92400E; font-size: 0.84rem; line-height: 1.45;">
+              We identified rows with missing Account Codes or Descriptions, including subtotal and total rows. Review the dynamic column-wise totals and identified exclusions below before confirming import.
             </div>
-
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 0.5rem;">
-              <div style="font-size: 0.84rem; color: #475569; font-weight: 600;">
-                Showing <strong id="c360-excl-visible-count" style="color: #B45309;">${excludedRows.length.toLocaleString()}</strong> row(s) requiring exclusion
-              </div>
-              ${showSheetCol ? `
-                <div style="display: flex; align-items: center; gap: 0.5rem;">
-                  <label style="font-size: 0.8rem; color: #64748B; font-weight: 600;">Worksheet:</label>
-                  <select id="c360-excl-sheet-filter" class="c360-mapping-select" style="width: auto; padding: 0.35rem 0.7rem;" onchange="window.c360FilterExcludedRows()">
-                    <option value="ALL">All Worksheets (${excludedRows.length})</option>
-                    ${sheetOpts}
-                  </select>
-                </div>
-              ` : ''}
-            </div>
-
-            <div class="c360-table-card" style="margin-bottom: 0; max-height: 380px; overflow-y: auto;">
-              <table class="c360-sample-table" style="width: 100%; border-collapse: collapse;">
-                <thead>
-                  <tr>
-                    ${showSheetCol ? '<th>Worksheet</th>' : ''}
-                    <th>Excel Row</th>
-                    <th>Account Code</th>
-                    <th>Description</th>
-                    <th style="text-align: right;">Opening</th>
-                    <th style="text-align: right;">Debit</th>
-                    <th style="text-align: right;">Credit</th>
-                    <th style="text-align: right;">Closing</th>
-                    <th>Reason</th>
-                  </tr>
-                </thead>
-                <tbody id="c360-excl-tbody">
-                  ${rowsHtml}
-                </tbody>
-              </table>
-            </div>
+            ${sheetTabsHtml}
+            <div id="c360-excl-dynamic-body"></div>
           </div>
 
           <div class="c360-modal-foot">
@@ -1955,6 +2102,8 @@
     `;
 
     document.body.insertAdjacentHTML('beforeend', modalHtml);
+    renderWorksheetView(activeSheetIdx);
+
     const root = document.getElementById('c360-exclusion-modal-root');
     const closeCancel = () => { if (root) root.remove(); };
     document.getElementById('c360-excl-close-x')?.addEventListener('click', closeCancel);

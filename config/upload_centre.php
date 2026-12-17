@@ -6912,7 +6912,227 @@ function profileGroupAndExclusionRows(array $headers, array $rawRows, array $fil
 }
 
 /**
- * Computes exclusion and group summary across selected worksheets for an upload run.
+ * Parses a numeric cell value while strictly preserving its mathematical sign (-).
+ * Handles native numbers, signed numeric strings, thousands separators, currency symbols,
+ * Unicode minus signs, and accounting parentheses (e.g. "(1,250.50)" -> -1250.50).
+ * Never applies abs() or strips the minus sign. Returns null for blank/non-numeric text.
+ */
+function parseSignedNumericCell($val): ?float {
+    if ($val === null) return null;
+    if (is_int($val) || is_float($val)) {
+        return (float)$val;
+    }
+    $s = trim((string)$val);
+    if ($s === '') return null;
+
+    // Normalize non-breaking spaces and Unicode minus/en-dash to ASCII minus
+    $s = str_replace(["\xC2\xA0", "\u{00A0}", "\u{2212}", "\u{2013}"], [' ', ' ', '-', '-'], $s);
+    $s = trim($s);
+
+    // Handle accounting parentheses e.g. "(1,250.50)" -> "-1250.50"
+    $isParenNegative = false;
+    if (preg_match('/^\((.+)\)$/', $s, $m)) {
+        $isParenNegative = true;
+        $s = trim($m[1]);
+    }
+
+    // Handle trailing minus e.g. "1250.50-" -> "-1250.50"
+    $isTrailingNegative = false;
+    if (substr($s, -1) === '-' && strlen($s) > 1) {
+        $isTrailingNegative = true;
+        $s = trim(substr($s, 0, -1));
+    }
+
+    // Strip thousands separators, spaces, and currency symbols (NEVER '-')
+    $clean = str_replace([',', ' ', '$', '€', '£', '₹'], '', $s);
+    if (!is_numeric($clean)) {
+        return null;
+    }
+
+    $num = (float)$clean;
+    if ($isParenNegative || $isTrailingNegative) {
+        $num = -$num;
+    }
+    return $num;
+}
+
+/**
+ * Checks whether a cell value represents a formatted date string (not a pure number).
+ */
+function isDynamicDateValue(string $val): bool {
+    $v = trim($val);
+    if ($v === '' || parseSignedNumericCell($v) !== null) {
+        return false;
+    }
+    if (preg_match('/^\d{4}-\d{1,2}-\d{1,2}(\s+\d{1,2}:\d{2}(:\d{2})?)?$/', $v)) return true;
+    if (preg_match('/^\d{1,2}[-\/]\d{1,2}[-\/]\d{2,4}$/', $v)) return true;
+    if (preg_match('/^\d{1,2}[-\/\s][A-Za-z]{3,9}[-\/\s]\d{2,4}$/', $v)) return true;
+    return false;
+}
+
+/**
+ * Dynamically detects all columns, infers data types (numeric, date, text),
+ * and computes signed Totals / Counts strictly for importable (VALID) records only.
+ */
+function computeDynamicColumnSummaries(array $headers, array $rawRows, array $rowClassifications, array $colMap = []): array {
+    $displayColumns = [];
+    $colSummaries = [];
+
+    // Collect non-blank data rows matching profileGroupAndExclusionRows row numbering
+    $activeRows = [];
+    foreach ($rawRows as $rowIdx => $row) {
+        $excelRowNum = $rowIdx + 2;
+        if (empty(array_filter($row, fn($v) => trim((string)$v) !== ''))) {
+            continue;
+        }
+        $nonEmpty = array_values(array_filter($row, fn($v) => trim((string)$v) !== ''));
+        if (count($nonEmpty) === 1 && strpos($nonEmpty[0], '(') === 0 && str_ends_with($nonEmpty[0], ')')) {
+            continue;
+        }
+        $activeRows[$excelRowNum] = $row;
+    }
+
+    foreach ($headers as $colIdx => $colName) {
+        $isPlaceholder = (strpos($colName, 'Col_') === 0);
+        $nonEmptyVals = [];
+        foreach ($activeRows as $excelRowNum => $row) {
+            $v = isset($row[$colIdx]) ? trim((string)$row[$colIdx]) : '';
+            if ($v !== '') {
+                $nonEmptyVals[$excelRowNum] = $v;
+            }
+        }
+
+        // Skip completely empty spacer columns (e.g., Col_A, Col_E) that have no header and no data
+        if ($isPlaceholder && empty($nonEmptyVals)) {
+            continue;
+        }
+
+        $displayColumns[] = [
+            'index' => $colIdx,
+            'name'  => $colName,
+        ];
+
+        // Determine column data type dynamically
+        $nonEmptyCount = count($nonEmptyVals);
+        $numericCount = 0;
+        $dateCount = 0;
+        foreach ($nonEmptyVals as $v) {
+            if (parseSignedNumericCell($v) !== null) {
+                $numericCount++;
+            } elseif (isDynamicDateValue($v)) {
+                $dateCount++;
+            }
+        }
+
+        $isCodeCol = (isset($colMap['acc_code']) && $colMap['acc_code'] === $colIdx);
+        $dataType = 'text';
+        if (!$isCodeCol && $nonEmptyCount > 0) {
+            if ($numericCount > 0 && $dateCount === 0 && ($numericCount / $nonEmptyCount) >= 0.8) {
+                $dataType = 'numeric';
+            } elseif ($dateCount > 0 && ($dateCount / $nonEmptyCount) >= 0.8) {
+                $dataType = 'date';
+            }
+        }
+
+        // Aggregate strictly over importable (VALID) rows, preserving mathematical sign
+        $impTotal = 0.0;
+        $impCount = 0;
+
+        foreach ($activeRows as $excelRowNum => $row) {
+            $cls = $rowClassifications[$excelRowNum]['classification'] ?? 'VALID';
+            if ($cls !== 'VALID') {
+                continue;
+            }
+
+            $rawVal = isset($row[$colIdx]) ? trim((string)$row[$colIdx]) : '';
+            if ($rawVal === '') {
+                continue;
+            }
+
+            if ($dataType === 'numeric') {
+                $numVal = parseSignedNumericCell($rawVal);
+                if ($numVal !== null) {
+                    $impTotal += $numVal;
+                    $impCount++;
+                }
+            } elseif ($dataType === 'date') {
+                if (isDynamicDateValue($rawVal)) {
+                    $impCount++;
+                }
+            } else {
+                $impCount++;
+            }
+        }
+
+        if ($dataType === 'numeric') {
+            $impTotal = round($impTotal, 4);
+            // Normalize -0.0 to 0.0
+            if ($impTotal == 0.0) {
+                $impTotal = 0.0;
+            }
+            $colSummaries[] = [
+                'col_index'   => $colIdx,
+                'column_name' => $colName,
+                'data_type'   => 'numeric',
+                'total'       => $impTotal,
+                'count'       => $impCount,
+            ];
+        } else {
+            $colSummaries[] = [
+                'col_index'   => $colIdx,
+                'column_name' => $colName,
+                'data_type'   => $dataType,
+                'total'       => null,
+                'count'       => $impCount,
+            ];
+        }
+    }
+
+    return [
+        'display_columns'  => $displayColumns,
+        'column_summaries' => $colSummaries,
+    ];
+}
+
+/**
+ * Updates the Group Data flag for an individual worksheet and re-profiles it.
+ */
+function updateWorksheetGroupData(int $fileId, bool $isGroupData, ?array $user = null): array {
+    ensureUploadGroupColumnsExist();
+    if ($fileId <= 0) {
+        return ['ok' => false, 'message' => 'Invalid file ID.'];
+    }
+    $file = dbQuery("SELECT * FROM public.upload_files WHERE id = ?", [$fileId])->fetch(PDO::FETCH_ASSOC);
+    if (!$file) {
+        return ['ok' => false, 'message' => 'Worksheet record not found.'];
+    }
+
+    dbQuery("UPDATE public.upload_files SET is_group_data = ?, exclusion_approved = false WHERE id = ?", [
+        $isGroupData ? 'true' : 'false',
+        $fileId
+    ]);
+
+    $profileRes = getUploadExclusionProfile((int)$file['upload_id'], [$fileId], $user);
+    $summary = $profileRes['files'][$fileId] ?? [
+        'file_id'        => $fileId,
+        'sheet_name'     => $file['sheet_name'] ?: $file['original_name'],
+        'is_group_data'  => $isGroupData,
+        'groups_count'   => 0,
+        'valid_count'    => (int)$file['rows_count'],
+        'excluded_count' => 0,
+    ];
+
+    return [
+        'ok'            => true,
+        'file_id'       => $fileId,
+        'is_group_data' => $isGroupData,
+        'group_summary' => $summary,
+    ];
+}
+
+/**
+ * Computes exclusion and group summary across selected worksheets for an upload run,
+ * including dynamic column-wise totals (Original, Importable, Excluded).
  */
 function getUploadExclusionProfile(int $uploadId, array $selectedFileIds = [], ?array $user = null): array {
     ensureUploadGroupColumnsExist();
@@ -6944,6 +7164,7 @@ function getUploadExclusionProfile(int $uploadId, array $selectedFileIds = [], ?
     $totalExcluded = 0;
     $allExcludedRows = [];
     $perFile = [];
+    $worksheetSummaries = [];
 
     foreach ($files as $f) {
         $fileId = (int)$f['id'];
@@ -6956,7 +7177,7 @@ function getUploadExclusionProfile(int $uploadId, array $selectedFileIds = [], ?
             if ($tName) $targetTable = normalizeCanonicalTableName(trim($tName));
         }
 
-        $isGroupData = !empty($f['is_group_data']) || !empty($upload['is_group_data']);
+        $isGroupData = !empty($f['is_group_data']);
         if (!$isGroupData && $targetTable !== 'trial_balance') {
             continue;
         }
@@ -6988,35 +7209,87 @@ function getUploadExclusionProfile(int $uploadId, array $selectedFileIds = [], ?
         }
 
         $profile = profileGroupAndExclusionRows($headers, $rawRows, $fileMapping, $isGroupData);
+        $dynCols = computeDynamicColumnSummaries($headers, $rawRows, $profile['row_classifications'], $profile['col_map']);
+
         $totalGroups += $profile['groups_count'];
         $totalValid += $profile['valid_count'];
         $totalExcluded += $profile['excluded_count'];
 
+        // Build row lookup by excel row number for dynamic raw cell values
+        $rawRowLookup = [];
+        foreach ($rawRows as $rIdx => $rArr) {
+            $rawRowLookup[$rIdx + 2] = $rArr;
+        }
+
+        $missingAccOrDescCount = 0;
+        $subtotalCount = 0;
+        $grandTotalCount = 0;
+        $sheetExcludedRows = [];
+
         foreach ($profile['excluded_rows'] as $er) {
+            $rNum = (int)$er['excel_row'];
+            $origArr = $rawRowLookup[$rNum] ?? [];
+            $dynValues = [];
+            foreach ($dynCols['display_columns'] as $dc) {
+                $dynValues[] = isset($origArr[$dc['index']]) ? (string)$origArr[$dc['index']] : '';
+            }
             $er['file_id'] = $fileId;
             $er['sheet_name'] = $sheetName;
+            $er['raw_values'] = $dynValues;
+
+            $reason = $er['reason'] ?? '';
+            if ($reason === 'Grand Total Row') $grandTotalCount++;
+            elseif ($reason === 'Subtotal Row') $subtotalCount++;
+            else $missingAccOrDescCount++;
+
+            $sheetExcludedRows[] = $er;
             $allExcludedRows[] = $er;
         }
 
+        $breakdown = [
+            'valid_rows'          => $profile['valid_count'],
+            'group_header_rows'   => $profile['groups_count'],
+            'missing_acc_or_desc' => $missingAccOrDescCount,
+            'subtotal_rows'       => $subtotalCount,
+            'grand_total_rows'    => $grandTotalCount,
+            'total_excluded_rows' => $profile['excluded_count'],
+        ];
+
         $perFile[$fileId] = [
-            'file_id'        => $fileId,
-            'sheet_name'     => $sheetName,
-            'is_group_data'  => $isGroupData,
-            'groups_count'   => $profile['groups_count'],
-            'valid_count'    => $profile['valid_count'],
-            'excluded_count' => $profile['excluded_count'],
+            'file_id'             => $fileId,
+            'sheet_name'          => $sheetName,
+            'is_group_data'       => $isGroupData,
+            'groups_count'        => $profile['groups_count'],
+            'valid_count'         => $profile['valid_count'],
+            'excluded_count'      => $profile['excluded_count'],
+            'exclusion_breakdown' => $breakdown,
+        ];
+
+        $worksheetSummaries[] = [
+            'file_id'             => $fileId,
+            'sheet_name'          => $sheetName,
+            'target_table'        => $targetTable,
+            'is_group_data'       => $isGroupData,
+            'total_rows'          => count($rawRows),
+            'groups_count'        => $profile['groups_count'],
+            'valid_count'         => $profile['valid_count'],
+            'excluded_count'      => $profile['excluded_count'],
+            'exclusion_breakdown' => $breakdown,
+            'display_columns'     => $dynCols['display_columns'],
+            'column_summaries'    => $dynCols['column_summaries'],
+            'excluded_rows'       => $sheetExcludedRows,
         ];
     }
 
     return [
-        'ok'             => true,
-        'upload_id'      => $uploadId,
-        'is_group_data'  => !empty($upload['is_group_data']),
-        'groups_count'   => $totalGroups,
-        'valid_count'    => $totalValid,
-        'excluded_count' => $totalExcluded,
-        'excluded_rows'  => $allExcludedRows,
-        'files'          => $perFile,
+        'ok'                  => true,
+        'upload_id'           => $uploadId,
+        'groups_count'        => $totalGroups,
+        'valid_count'         => $totalValid,
+        'excluded_count'      => $totalExcluded,
+        'excluded_rows'       => $allExcludedRows,
+        'files'               => $perFile,
+        'worksheet_summaries' => $worksheetSummaries,
     ];
 }
 
@@ -8145,6 +8418,7 @@ function getFilePreviewData($fileId, ?array $user = null, ?int $periodId = null,
     $orgContext = getActiveOrganizationContext();
 
     $companyCode = !empty($orgContext['company_code']) ? $orgContext['company_code'] : ($_SESSION['active_company_code'] ?? '');
+    $locationCode = !empty($orgContext['location_code']) ? $orgContext['location_code'] : ($_SESSION['active_location_code'] ?? '');
 
 
 
@@ -8544,6 +8818,14 @@ function getFilePreviewData($fileId, ?array $user = null, ?int $periodId = null,
 
             }
 
+            if ($isTransactionDataset && in_array('location_code', $targetColNames, true) && !empty($locationCode)) {
+                $whereParts[] = "location_code = ?";
+                $whereVals[] = $locationCode;
+            }
+            if ($isTransactionDataset && $periodContext && in_array('period_id', $targetColNames, true) && !in_array('period_id', $businessKeys, true)) {
+                $whereParts[] = "period_id = ?";
+                $whereVals[] = (int)$periodContext['period_id'];
+            }
             if (!empty($whereParts)) {
 
                 $wSql = implode(' AND ', $whereParts);
@@ -8746,7 +9028,7 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
                 $tN = dbQuery("SELECT te.table_name FROM public.sub_categories sc JOIN public.target_entities te ON te.id = sc.target_entity_id WHERE sc.id = ?", [$gfSubId])->fetchColumn();
                 if ($tN) $gfTarget = normalizeCanonicalTableName(trim($tN));
             }
-            $gfIsGroup = !empty($gfRef['is_group_data']) || !empty($upload['is_group_data']);
+            $gfIsGroup = !empty($gfRef['is_group_data']);
             if ((!$gfIsGroup && $gfTarget !== 'trial_balance') || !file_exists($gfRef['storage_path'])) {
                 continue;
             }
@@ -9788,7 +10070,8 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
                     if ($val !== null && (in_array($destCol, $catDef['numeric_fields'], true) || in_array($cleanH, $catDef['numeric_fields'], true))) {
 
-                        $cleanNum = str_replace([',', ' '], '', $val);
+                        $parsedNum = parseSignedNumericCell($val);
+                        $cleanNum = ($parsedNum !== null) ? (string)$parsedNum : $val;
 
                         if (is_numeric($cleanNum)) {
 
@@ -9813,7 +10096,7 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
                 // Strictly populate Organization Context fields from server-verified context
                 if ($rowClsInfo !== null && ($rowClsInfo['classification'] ?? '') === 'VALID') {
                     if (in_array('is_group_data', $dbColNames, true)) {
-                        $isGrpRow = (!empty($f['is_group_data']) || !empty($upload['is_group_data']));
+                        $isGrpRow = !empty($f['is_group_data']);
                         $mappedData['is_group_data'] = $isGrpRow ? 'true' : 'false';
                     }
                     if (in_array('group_header', $dbColNames, true)) {
@@ -10066,7 +10349,11 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
 
 
-                // Add scope filter: company_code
+                // Add scope filter: company_code and plant location_code
+                if (!$isMaster && in_array('location_code', $dbColNames, true) && $activeLocationCode !== '') {
+                    $whereClauses[] = "location_code = ?";
+                    $whereParams[] = $activeLocationCode;
+                }
 
                 if (in_array('company_code', $dbColNames, true)) {
 

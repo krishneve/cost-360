@@ -244,6 +244,15 @@ try {
             echo json_encode($result);
             break;
 
+        case 'update_group_data':
+            $fileId = (int)($_POST['file_id'] ?? 0);
+            $isGroupRaw = $_POST['is_group_data'] ?? '0';
+            $isGroup = in_array(strtolower(trim((string)$isGroupRaw)), ['1', 'true', 'yes'], true);
+            $res = updateWorksheetGroupData($fileId, $isGroup, $user);
+            if (ob_get_length()) ob_clean();
+            echo json_encode($res);
+            break;
+
         case 'profile_exclusions':
             $uploadId = (int)($_POST['upload_id'] ?? 0);
             if (!$uploadId) {
