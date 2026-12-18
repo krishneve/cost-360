@@ -33,7 +33,7 @@
     searchDebounceTimer: null
   };
 
-  const API_URL = 'api/reports_api.php';
+  const API_URL = (window.c360BaseUrlPrefix || window.cost360BaseUrlPrefix || (window.location.pathname.indexOf('/master-management/') !== -1 ? '../../' : '')) + 'api/reports_api.php';
 
   // Helper: Format Number with commas
   function formatNumber(num) {

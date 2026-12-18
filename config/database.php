@@ -293,11 +293,11 @@ if (!function_exists('getCustomerDbConnection')) {
             return $customerPdos[$dbName];
         }
 
-        $host = getenv('PGHOST') ?: getenv('DB_HOST') ?: 'localhost';
-        $port = getenv('PGPORT') ?: getenv('DB_PORT') ?: '5432';
-        $user = getenv('PGUSER') ?: getenv('DB_USER') ?: 'neondb_owner';
-        $password = getenv('PGPASSWORD') ?: getenv('DB_PASSWORD') ?: '';
-        $sslmode = getenv('PGSSLMODE') ?: getenv('DB_SSLMODE') ?: null;
+        $host = $_ENV['PGHOST'] ?? (getenv('PGHOST') ?: ($_ENV['DB_HOST'] ?? (getenv('DB_HOST') ?: 'localhost')));
+        $port = $_ENV['PGPORT'] ?? (getenv('PGPORT') ?: ($_ENV['DB_PORT'] ?? (getenv('DB_PORT') ?: '5432')));
+        $user = $_ENV['PGUSER'] ?? (getenv('PGUSER') ?: ($_ENV['DB_USER'] ?? (getenv('DB_USER') ?: 'neondb_owner')));
+        $password = $_ENV['PGPASSWORD'] ?? (getenv('PGPASSWORD') ?: ($_ENV['DB_PASSWORD'] ?? (getenv('DB_PASSWORD') ?: '')));
+        $sslmode = $_ENV['PGSSLMODE'] ?? (getenv('PGSSLMODE') ?: ($_ENV['DB_SSLMODE'] ?? (getenv('DB_SSLMODE') ?: null)));
 
         $dsnOptions = [];
         $isNeon = (strpos($host, 'neon.tech') !== false);

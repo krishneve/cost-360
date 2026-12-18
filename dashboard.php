@@ -63,6 +63,12 @@ if ($currentPage === 'users') {
     $activeMenuName = 'Nature of Expense Master';
 } elseif ($currentPage === 'tb-mapping') {
     $activeMenuName = 'Trial Balance Mapping';
+} elseif ($currentPage === 'mis-master') {
+    $activeMenuName = 'MIS Master';
+} elseif ($currentPage === 'schedule-iii-groups') {
+    $activeMenuName = 'Schedule III Group Master';
+} elseif ($currentPage === 'costing-basis') {
+    $activeMenuName = 'Costing Basis Master';
 }
 
 /*
@@ -249,6 +255,12 @@ if (!function_exists('formatMenuRouteUrl')) {
             'master-management/cost-centers'         => 'cost-centers.php',
             'master-management/nature-of-expenses'   => 'nature-of-expenses.php',
             'master-management/tb-mapping'           => 'tb-mapping.php',
+            'master-management/mis-master'           => 'mis-master.php',
+            'master-management/schedule-iii-groups'  => 'schedule-iii-groups.php',
+            'master-management/costing-basis'        => 'costing-basis.php',
+            'mis-master'                             => 'mis-master.php',
+            'schedule-iii-groups'                    => 'schedule-iii-groups.php',
+            'costing-basis'                          => 'costing-basis.php',
             'pl-groups'                              => 'pl-groups.php',
             'cost-centers'                           => 'cost-centers.php',
             'nature-of-expenses'                     => 'nature-of-expenses.php',
@@ -1392,6 +1404,12 @@ if (!function_exists('formatMenuRouteUrl')) {
                       } elseif ($currentPage === 'nature-of-expenses' && ($menuCode === 'NATURE_OF_EXPENSE_MASTER' || strpos($nodeRoute, 'nature-of-expenses') !== false)) {
                           $isActive = true;
                       } elseif ($currentPage === 'tb-mapping' && ($menuCode === 'TB_MAPPING_MASTER' || strpos($nodeRoute, 'tb-mapping') !== false)) {
+                          $isActive = true;
+                      } elseif ($currentPage === 'mis-master' && ($menuCode === 'MIS_MASTER' || strpos($nodeRoute, 'mis-master') !== false)) {
+                          $isActive = true;
+                      } elseif ($currentPage === 'schedule-iii-groups' && ($menuCode === 'SCHEDULE_III_GROUP_MASTER' || strpos($nodeRoute, 'schedule-iii-groups') !== false)) {
+                          $isActive = true;
+                      } elseif ($currentPage === 'costing-basis' && ($menuCode === 'COSTING_BASIS_MASTER' || strpos($nodeRoute, 'costing-basis') !== false)) {
                           $isActive = true;
                       }
                   }
@@ -3763,6 +3781,9 @@ if (!function_exists('formatMenuRouteUrl')) {
              MASTER MANAGEMENT SPREADSHEET WORKSPACE (PHASE 2)
              ============================================================ -->
         <?php include __DIR__ . '/views/master_spreadsheet_view.php'; ?>
+
+      <?php elseif ($currentPage === 'mis-master' || $currentPage === 'schedule-iii-groups' || $currentPage === 'costing-basis'): ?>
+        <?php include __DIR__ . '/views/classification_masters_view.php'; ?>
 
       <?php elseif ($currentPage === 'tb-mapping'): ?>
         <!-- ============================================================
