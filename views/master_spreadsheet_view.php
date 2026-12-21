@@ -704,7 +704,11 @@ if (!$canView) {
     </div>
 
     <!-- Active Scope Pill -->
-    <div style="display: flex; align-items: center; gap: 0.5rem;">
+    <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+      <span class="c360-scope-tag" style="background: #EFF6FF; border-color: #BFDBFE; color: #1E40AF;">
+        <span style="opacity: 0.75; margin-right: 4px;">Database:</span>
+        <strong>Global Masters</strong>
+      </span>
       <span class="c360-scope-tag">
         <span style="opacity: 0.7; margin-right: 4px;">Company:</span>
         <strong><?= htmlspecialchars($activeCompanyCode ?: '—') ?></strong>
@@ -713,6 +717,16 @@ if (!$canView) {
         <span style="opacity: 0.7; margin-right: 4px;">Period:</span>
         <strong><?= htmlspecialchars($activePeriodName ?: 'Active') ?></strong>
       </span>
+      <a href="<?= htmlspecialchars($baseUrlPrefix) ?>tb-mapping.php" class="c360-btn-secondary" style="text-decoration:none; height:32px; font-size:0.78rem;">Open TB Mapping &rarr;</a>
+    </div>
+  </div>
+
+  <!-- DEACTIVATION REFERENCE WARNING BANNER -->
+  <div id="masterDeactivationWarning" class="c360-scope-banner" style="display:none; background:#FFFBEB; border:1px solid #FCD34D; border-left:4px solid #F59E0B; border-radius:6px; padding:0.75rem 1rem; color:#92400E; justify-content:space-between; align-items:center; gap:0.75rem;">
+    <span id="masterDeactivationWarningText" style="font-size:0.84rem; font-weight:600;"></span>
+    <div style="display:flex; gap:0.45rem; align-items:center;">
+      <a href="<?= htmlspecialchars($baseUrlPrefix) ?>tb-mapping.php" class="c360-btn-secondary" style="text-decoration:none; height:30px; font-size:0.76rem; color:#92400E; border-color:#FCD34D;">Review in TB Mapping</a>
+      <button type="button" class="c360-btn-secondary" style="height:30px; font-size:0.76rem;" onclick="document.getElementById('masterDeactivationWarning').style.display='none'">Dismiss</button>
     </div>
   </div>
 
@@ -994,5 +1008,5 @@ window.cost360Permissions = {
 };
 window.cost360BaseUrlPrefix = "<?= htmlspecialchars($baseUrlPrefix) ?>";
 </script>
-<script src="<?= htmlspecialchars($baseUrlPrefix) ?>assets/js/master_spreadsheet.js"></script>
+<script src="<?= htmlspecialchars($baseUrlPrefix) ?>assets/js/master_spreadsheet.js?v=<?= @filemtime(__DIR__ . '/../assets/js/master_spreadsheet.js') ?: '1' ?>"></script>
 

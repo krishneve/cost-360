@@ -214,9 +214,20 @@ if (!$canView) {
       <div class="c360-header-desc"><?= htmlspecialchars($masterConfig['description']) ?></div>
     </div>
 
-    <div style="display: flex; align-items: center; gap: 0.5rem;">
-      <span class="c360-scope-tag"><span style="opacity: 0.7; margin-right: 4px;">Company:</span><strong><?= htmlspecialchars($activeCompanyCode ?: '—') ?></strong></span>
+    <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+      <span class="c360-scope-tag" style="background: #EFF6FF; border-color: #BFDBFE; color: #1E40AF;"><span style="opacity: 0.75; margin-right: 4px;">Database:</span><strong>Global Masters</strong></span>
+      <span class="c360-scope-tag"><span style="opacity: 0.7; margin-right: 4px;">Company:</span><strong><?= htmlspecialchars($activeCompanyCode ?: 'GLOBAL') ?></strong></span>
       <span class="c360-scope-tag" style="background: #F0FDF4; border-color: #BBF7D0; color: #15803D;"><span style="opacity: 0.7; margin-right: 4px;">Period:</span><strong><?= htmlspecialchars($activePeriodName ?: 'Active') ?></strong></span>
+      <a href="<?= htmlspecialchars($baseUrlPrefix) ?>tb-mapping.php" class="c360-btn-secondary" style="text-decoration:none; height:32px; font-size:0.78rem;">Open TB Mapping &rarr;</a>
+    </div>
+  </div>
+
+  <!-- DEACTIVATION REFERENCE WARNING BANNER -->
+  <div id="cmDeactivationWarning" style="display:none; background:#FFFBEB; border:1px solid #FCD34D; border-left:4px solid #F59E0B; border-radius:6px; padding:0.75rem 1rem; color:#92400E; justify-content:space-between; align-items:center; gap:0.75rem;">
+    <span id="cmDeactivationWarningText" style="font-size:0.84rem; font-weight:600;"></span>
+    <div style="display:flex; gap:0.45rem; align-items:center;">
+      <a href="<?= htmlspecialchars($baseUrlPrefix) ?>tb-mapping.php" class="c360-btn-secondary" style="text-decoration:none; height:30px; font-size:0.76rem; color:#92400E; border-color:#FCD34D;">Review in TB Mapping</a>
+      <button type="button" class="c360-btn-secondary" style="height:30px; font-size:0.76rem;" onclick="document.getElementById('cmDeactivationWarning').style.display='none'">Dismiss</button>
     </div>
   </div>
 

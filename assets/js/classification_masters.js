@@ -532,6 +532,7 @@
       if (saveBtn) saveBtn.disabled = true;
 
       const results = [];
+      const warnings = [];
 
       // 1. Soft Deletes
       for (const id of Array.from(this.deletedIds)) {
@@ -549,7 +550,10 @@
           body: JSON.stringify(clean),
         });
         results.push({ ok: r.ok, label: `Update ${clean.code}`, message: r.body.message });
-        if (r.ok) this.modifiedMap.delete(id);
+        if (r.ok) {
+          this.modifiedMap.delete(id);
+          if (r.body.warning) warnings.push(r.body.warning);
+        }
       }
 
       // 3. Creates (resolve parent_code if imported from CSV)
@@ -581,8 +585,16 @@
       this.newRows = remainingNew;
 
       const failCount = results.filter((x) => !x.ok).length;
-      if (failCount === 0) {
+      const warnBox = document.getElementById('cmDeactivationWarning');
+      const warnTxt = document.getElementById('cmDeactivationWarningText');
+      if (warnings.length > 0 && warnBox && warnTxt) {
+        warnTxt.textContent = warnings[0] + (warnings.length > 1 ? ` (+${warnings.length - 1} more warning(s))` : '');
+        warnBox.style.display = 'flex';
+      }
+      if (failCount === 0 && warnings.length === 0) {
         this.toast(`Saved ${results.length} change(s) successfully.`, 'success');
+      } else if (failCount === 0 && warnings.length > 0) {
+        this.toast(warnings[0], 'warning');
       } else {
         this.toast(`Completed with ${failCount} error(s). See details.`, 'warning');
         this.showResultsModal(results);
@@ -717,10 +729,26 @@
       a.click();
     }
 
-    exportCsv() {
+    async exportCsv() {
+      const params = new URLSearchParams({
+        action: 'list',
+        page: '1',
+        per_page: '1000',
+        sort_by: this.sortBy,
+        sort_dir: this.sortDir,
+      });
+      if (this.searchQuery) params.set('search', this.searchQuery);
+      if (this.statusFilter !== 'ALL') params.set('is_active', this.statusFilter);
+      if (this.secondaryFilter !== 'ALL') {
+        if (this.cfg.module_key === 'mis-master') params.set('group_category', this.secondaryFilter);
+        if (this.cfg.module_key === 'schedule-iii-groups') params.set('schedule_type', this.secondaryFilter);
+        if (this.cfg.module_key === 'costing-basis') params.set('cost_nature', this.secondaryFilter);
+      }
+      const r = await this.apiFetch(`${this.apiUrl}?${params.toString()}`);
+      const exportRows = (r.ok && Array.isArray(r.body.data)) ? r.body.data : this.rows;
       const cols = this.cfg.columns.map((c) => c.key);
       const header = cols.join(',');
-      const lines = this.rows.map((r) => cols.map((k) => `"${String(r[k] ?? '').replace(/"/g, '""')}"`).join(','));
+      const lines = exportRows.map((row) => cols.map((k) => `"${String(row[k] ?? '').replace(/"/g, '""')}"`).join(','));
       const blob = new Blob([[header, ...lines].join('\n')], { type: 'text/csv;charset=utf-8;' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);

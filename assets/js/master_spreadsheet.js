@@ -27,11 +27,12 @@
       this.apiUrl = this.baseUrl + 'api/masters_api.php';
 
       // State
-      this.allRows = [];        // Raw rows from server
+      this.allRows = [];        // Working copy of server rows
+      this.originalRowsMap = new Map(); // id -> pristine server row snapshot for Cancel/diff
       this.newRows = [];        // Unsaved newly added rows: { _tempId, isNew: true, ...fields }
       this.modifiedMap = new Map(); // id -> { ...updatedFields }
       this.deletedIds = new Set();  // ids marked for deletion
-      this.selectedRows = new Set(); // indices or tempIds
+      this.selectedRows = new Set(); // normalized string row ids or tempIds
 
       // Navigation & Active Cell
       this.activeCell = { rowIndex: -1, colKey: null };
@@ -116,40 +117,107 @@
     /* ============================================================
        DATA LOADING & API PERSISTENCE
        ============================================================ */
-    async loadData() {
-      if (this.hasUnsavedChanges()) {
+    escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    async parseJsonResponse(resp) {
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      const rawText = await resp.text();
+
+      if (!rawText || !rawText.trim()) {
+        throw new Error(`Empty response from server (HTTP ${resp.status})`);
+      }
+
+      if (!contentType.includes('application/json')) {
+        const snippet = rawText.trim().slice(0, 120).replace(/\s+/g, ' ');
+        throw new Error(`Unexpected non-JSON response (HTTP ${resp.status}): ${snippet}`);
+      }
+
+      try {
+        return JSON.parse(rawText);
+      } catch (e) {
+        throw new Error(`Invalid JSON response from server (HTTP ${resp.status}): ${e.message}`);
+      }
+    }
+
+    buildRowPayload(row) {
+      const payload = {};
+      Object.keys(row || {}).forEach(k => {
+        if (k === '_tempId' || k === 'isNew') return;
+        payload[k] = row[k];
+      });
+      return payload;
+    }
+
+    async loadData(force = false) {
+      if (!force && this.hasUnsavedChanges()) {
         if (!confirm('You have unsaved changes. Reloading from server will discard these changes. Continue?')) {
           return;
         }
       }
 
       this.setLoading(true);
-      const url = new URL(this.apiUrl, window.location.origin);
+      const url = new URL(this.apiUrl, window.location.href);
       url.searchParams.set('module', this.config.module_key);
       url.searchParams.set('action', 'list');
       url.searchParams.set('page', '1');
-      url.searchParams.set('per_page', '1000'); // Fetch full tenant dataset for rapid client spreadsheet responsiveness
+      url.searchParams.set('limit', '1000'); // Fetch full tenant dataset for rapid client spreadsheet responsiveness
+      url.searchParams.set('per_page', '1000');
+
+      const preservedNewRows = force ? [...this.newRows] : [];
+      const preservedModifiedMap = force ? new Map(this.modifiedMap) : new Map();
+      const preservedDeletedIds = force ? new Set(this.deletedIds) : new Set();
 
       try {
         const resp = await fetch(url.toString(), {
           headers: { 'Accept': 'application/json' }
         });
-        const json = await resp.json();
+        const json = await this.parseJsonResponse(resp);
+        const isSuccess = resp.ok && (json.success === true || json.status === 'success');
 
-        if (json.status === 'success') {
-          this.allRows = json.data || [];
-          this.newRows = [];
-          this.modifiedMap.clear();
-          this.deletedIds.clear();
+        if (isSuccess) {
+          const rows = Array.isArray(json.records)
+            ? json.records
+            : (Array.isArray(json.data) ? json.data : []);
+          this.originalRowsMap = new Map(rows.map(r => [Number(r.id), { ...r }]));
+          this.allRows = rows.map(r => ({ ...r }));
+
+          if (force && (preservedNewRows.length > 0 || preservedModifiedMap.size > 0 || preservedDeletedIds.size > 0)) {
+            this.newRows = preservedNewRows;
+            this.modifiedMap = new Map();
+            preservedModifiedMap.forEach((modRow, id) => {
+              const serverRow = this.allRows.find(r => Number(r.id) === Number(id));
+              if (serverRow) {
+                Object.assign(serverRow, modRow);
+                this.modifiedMap.set(id, { ...serverRow });
+              }
+            });
+            this.deletedIds = preservedDeletedIds;
+          } else {
+            this.newRows = [];
+            this.modifiedMap.clear();
+            this.deletedIds.clear();
+          }
+
           this.selectedRows.clear();
+          const selectAllEl = document.getElementById('selectAllCheckbox');
+          if (selectAllEl) selectAllEl.checked = false;
+          this.updateBulkDeleteButton();
+          this.updateSaveButtonState();
           this.updateMetrics();
           this.renderGrid();
         } else {
-          this.showToast(json.message || 'Failed to load master records', 'error');
+          this.showToast(json.message || `Failed to load master records (HTTP ${resp.status})`, 'error');
         }
       } catch (err) {
         console.error('Error fetching master records:', err);
-        this.showToast('Network error loading master data', 'error');
+        this.showToast(err.message || 'Network error loading master data', 'error');
       } finally {
         this.setLoading(false);
       }
@@ -157,8 +225,12 @@
 
     setLoading(loading) {
       const badge = document.getElementById('totalCountBadge');
-      if (badge && loading) {
+      if (!badge) return;
+      if (loading) {
         badge.textContent = 'Loading...';
+      } else {
+        const count = this.allRows.filter(r => !this.deletedIds.has(Number(r.id))).length + this.newRows.length;
+        badge.textContent = `${count} Total`;
       }
     }
 
@@ -166,54 +238,71 @@
        SPREADSHEET RENDERING & VIRTUALIZATION
        ============================================================ */
     getProcessedRows() {
-      // 1. Combine new rows (at top) and non-deleted existing rows
-      let rows = [
-        ...this.newRows,
-        ...this.allRows.filter(r => !this.deletedIds.has(Number(r.id)))
-      ];
+      const filterList = (list) => {
+        let filtered = [...list];
 
-      // 2. Apply Search
-      if (this.searchQuery) {
-        const q = this.searchQuery.toLowerCase();
-        const codeCol = this.config.code_col;
-        const nameCol = this.config.name_col;
-        const descCol = this.config.desc_col;
+        // Apply Search
+        if (this.searchQuery) {
+          const q = this.searchQuery.toLowerCase();
+          const codeCol = this.config.code_col;
+          const nameCol = this.config.name_col;
+          const descCol = this.config.desc_col;
 
-        rows = rows.filter(r => {
-          const c = String(r[codeCol] || '').toLowerCase();
-          const n = String(r[nameCol] || '').toLowerCase();
-          const d = String(r[descCol] || '').toLowerCase();
-          return c.includes(q) || n.includes(q) || d.includes(q);
-        });
-      }
+          filtered = filtered.filter(r => {
+            const c = String(r[codeCol] || '').toLowerCase();
+            const n = String(r[nameCol] || '').toLowerCase();
+            const d = String(r[descCol] || '').toLowerCase();
+            return c.includes(q) || n.includes(q) || d.includes(q);
+          });
+        }
 
-      // 3. Apply Status Filter
-      if (this.statusFilter !== 'ALL') {
-        rows = rows.filter(r => (r.status || 'Active') === this.statusFilter);
-      }
+        // Apply Status Filter (case-insensitive)
+        if (this.statusFilter !== 'ALL') {
+          const targetStatus = this.statusFilter.toLowerCase();
+          filtered = filtered.filter(r => String(r.status || 'Active').toLowerCase() === targetStatus);
+        }
 
-      // 4. Apply Category Filter (for nature-of-expenses)
-      if (this.categoryFilter !== 'ALL' && this.config.module_key === 'nature-of-expenses') {
-        rows = rows.filter(r => (r.expense_category || '') === this.categoryFilter);
-      }
+        // Apply Category Filter (for nature-of-expenses)
+        if (this.categoryFilter !== 'ALL' && this.config.module_key === 'nature-of-expenses') {
+          filtered = filtered.filter(r => (r.expense_category || '') === this.categoryFilter);
+        }
 
-      // 5. Apply Sorting
-      rows.sort((a, b) => {
+        return filtered;
+      };
+
+      const filteredNew = filterList(this.newRows);
+      const filteredExisting = filterList(
+        this.allRows.filter(r => !this.deletedIds.has(Number(r.id)))
+      );
+
+      const isNumericCol = this.sortBy === 'id' ||
+        (this.config.extra_cols && this.config.extra_cols.some(ec => ec.key === this.sortBy && ec.type === 'number'));
+
+      // Sort existing records (keep newly added unsaved rows pinned at the top)
+      filteredExisting.sort((a, b) => {
         let valA = a[this.sortBy];
         let valB = b[this.sortBy];
 
-        if (valA === undefined || valA === null) valA = '';
-        if (valB === undefined || valB === null) valB = '';
+        if (valA === undefined || valA === null) valA = isNumericCol ? 0 : '';
+        if (valB === undefined || valB === null) valB = isNumericCol ? 0 : '';
 
-        if (typeof valA === 'string') valA = valA.toLowerCase();
-        if (typeof valB === 'string') valB = valB.toLowerCase();
+        if (isNumericCol) {
+          const numA = Number(valA) || 0;
+          const numB = Number(valB) || 0;
+          if (numA < numB) return this.sortOrder === 'ASC' ? -1 : 1;
+          if (numA > numB) return this.sortOrder === 'ASC' ? 1 : -1;
+          return 0;
+        }
+
+        valA = String(valA).toLowerCase();
+        valB = String(valB).toLowerCase();
 
         if (valA < valB) return this.sortOrder === 'ASC' ? -1 : 1;
         if (valA > valB) return this.sortOrder === 'ASC' ? 1 : -1;
         return 0;
       });
 
-      return rows;
+      return [...filteredNew, ...filteredExisting];
     }
 
     renderGrid() {
@@ -262,8 +351,8 @@
 
     createRowElement(row, globalIndex, pageRowIndex) {
       const isNew = Boolean(row.isNew);
-      const rowId = row.id || row._tempId;
-      const isModified = this.modifiedMap.has(Number(row.id));
+      const rowId = String(row.id ?? row._tempId);
+      const isModified = !isNew && this.modifiedMap.has(Number(row.id));
       const isSelected = this.selectedRows.has(rowId);
 
       const tr = document.createElement('tr');
@@ -348,15 +437,25 @@
         select.className = 'c360-grid-select';
         select.disabled = !canEdit;
 
+        let matchedCurrent = false;
         options.forEach(opt => {
           const optEl = document.createElement('option');
           optEl.value = opt;
           optEl.textContent = opt;
           if (String(opt).toLowerCase() === String(currentValue).toLowerCase()) {
             optEl.selected = true;
+            matchedCurrent = true;
           }
           select.appendChild(optEl);
         });
+
+        if (currentValue !== '' && !matchedCurrent) {
+          const customOpt = document.createElement('option');
+          customOpt.value = currentValue;
+          customOpt.textContent = currentValue;
+          customOpt.selected = true;
+          select.appendChild(customOpt);
+        }
 
         select.onchange = (e) => {
           this.onCellChange(row, colKey, e.target.value, td);
@@ -440,14 +539,17 @@
     onCellChange(row, colKey, newVal, tdElement) {
       row[colKey] = newVal;
 
-      if (row.isNew) {
-        // Already tracked in this.newRows
-      } else {
+      let rowIsModified = true;
+      if (!row.isNew) {
         const id = Number(row.id);
-        if (!this.modifiedMap.has(id)) {
+        const orig = this.originalRowsMap.get(id);
+        const editableCols = this.getEditableColumns();
+        rowIsModified = !orig || editableCols.some(c => String(orig[c] ?? '') !== String(row[c] ?? ''));
+
+        if (rowIsModified) {
           this.modifiedMap.set(id, { ...row });
         } else {
-          this.modifiedMap.get(id)[colKey] = newVal;
+          this.modifiedMap.delete(id);
         }
       }
 
@@ -461,11 +563,22 @@
         tdElement.removeAttribute('title');
       }
 
-      // Add visual mod dot
-      if (!tdElement.querySelector('.c360-cell-mod-pill')) {
-        const modDot = document.createElement('span');
-        modDot.className = 'c360-cell-mod-pill';
-        tdElement.appendChild(modDot);
+      // Add or remove visual mod dot
+      const existingDot = tdElement.querySelector('.c360-cell-mod-pill');
+      if (this.isCellModified(row, colKey)) {
+        if (!existingDot) {
+          const modDot = document.createElement('span');
+          modDot.className = 'c360-cell-mod-pill';
+          tdElement.appendChild(modDot);
+        }
+      } else if (existingDot) {
+        existingDot.remove();
+      }
+
+      const tr = tdElement.closest ? tdElement.closest('tr') : null;
+      if (tr && !row.isNew) {
+        if (rowIsModified) tr.classList.add('row-modified');
+        else tr.classList.remove('row-modified');
       }
 
       this.updateSaveButtonState();
@@ -474,20 +587,20 @@
 
     isCellModified(row, colKey) {
       if (row.isNew) return true;
-      const orig = this.allRows.find(r => Number(r.id) === Number(row.id));
+      const orig = this.originalRowsMap.get(Number(row.id));
       if (!orig) return false;
-      return String(orig[colKey] || '') !== String(row[colKey] || '');
+      return String(orig[colKey] ?? '') !== String(row[colKey] ?? '');
     }
 
     validateCell(colKey, value, row) {
-      const v = String(value || '').trim();
+      const v = String(value ?? '').trim();
 
       if (colKey === this.config.code_col) {
         if (!v) return 'Code cannot be empty';
         if (v.length > 50) return 'Code cannot exceed 50 characters';
         // Duplicate detection across dataset
-        const isDup = this.allRows.some(r => Number(r.id) !== Number(row.id) && String(r[colKey]).toUpperCase() === v.toUpperCase())
-                   || this.newRows.some(r => r._tempId !== row._tempId && String(r[colKey]).toUpperCase() === v.toUpperCase());
+        const isDup = this.allRows.some(r => Number(r.id) !== Number(row.id) && String(r[colKey] || '').toUpperCase() === v.toUpperCase())
+                   || this.newRows.some(r => r._tempId !== row._tempId && String(r[colKey] || '').toUpperCase() === v.toUpperCase());
         if (isDup) return 'Duplicate code already exists in dataset';
       }
 
@@ -495,8 +608,13 @@
         if (!v) return 'Name cannot be empty';
       }
 
+      if (colKey === 'display_order' && v !== '') {
+        if (!/^-?\d+$/.test(v)) return 'Display Order must be an integer';
+      }
+
       if (colKey === 'status') {
-        if (v !== 'Active' && v !== 'Inactive') return 'Status must be Active or Inactive';
+        const lower = v.toLowerCase();
+        if (lower !== 'active' && lower !== 'inactive') return 'Status must be Active or Inactive';
       }
 
       return null;
@@ -665,7 +783,16 @@
 
         // Check if header row was accidentally pasted
         const firstToken = (tokens[0] || '').trim().toLowerCase();
-        if (firstToken === 'code' || firstToken === this.config.code_col.toLowerCase() || firstToken === 'p&l group code') {
+        const codeLabel = (this.config.code_label || '').toLowerCase();
+        if (
+          firstToken === 'code' ||
+          firstToken === this.config.code_col.toLowerCase() ||
+          (codeLabel && firstToken === codeLabel) ||
+          firstToken === 'p&l group code' ||
+          firstToken === 'cost center code' ||
+          firstToken === 'cost centre code' ||
+          firstToken === 'expense code'
+        ) {
           return; // Skip header row
         }
 
@@ -740,6 +867,7 @@
       }
 
       this.newRows.unshift(newRow);
+      this.currentPage = 1;
       this.updateSaveButtonState();
       this.updateMetrics();
       this.renderGrid();
@@ -784,6 +912,7 @@
       }
 
       this.closeAddMultipleModal();
+      this.currentPage = 1;
       this.updateSaveButtonState();
       this.updateMetrics();
       this.renderGrid();
@@ -796,10 +925,12 @@
         return;
       }
 
-      if (String(rowId).startsWith('new_')) {
+      const key = String(rowId);
+      if (key.startsWith('new_')) {
         // Unsaved row: remove directly
-        this.newRows = this.newRows.filter(r => r._tempId !== rowId);
-        this.selectedRows.delete(rowId);
+        this.newRows = this.newRows.filter(r => String(r._tempId) !== key);
+        this.selectedRows.delete(key);
+        this.updateBulkDeleteButton();
         this.updateSaveButtonState();
         this.updateMetrics();
         this.renderGrid();
@@ -812,7 +943,9 @@
       }
 
       this.deletedIds.add(id);
-      this.selectedRows.delete(id);
+      this.modifiedMap.delete(id);
+      this.selectedRows.delete(key);
+      this.updateBulkDeleteButton();
       this.updateSaveButtonState();
       this.updateMetrics();
       this.renderGrid();
@@ -828,14 +961,20 @@
       }
 
       this.selectedRows.forEach(rowId => {
-        if (String(rowId).startsWith('new_')) {
-          this.newRows = this.newRows.filter(r => r._tempId !== rowId);
+        const key = String(rowId);
+        if (key.startsWith('new_')) {
+          this.newRows = this.newRows.filter(r => String(r._tempId) !== key);
         } else {
-          this.deletedIds.add(Number(rowId));
+          const id = Number(rowId);
+          this.deletedIds.add(id);
+          this.modifiedMap.delete(id);
         }
       });
 
       this.selectedRows.clear();
+      const selectAllEl = document.getElementById('selectAllCheckbox');
+      if (selectAllEl) selectAllEl.checked = false;
+      this.updateBulkDeleteButton();
       this.updateSaveButtonState();
       this.updateMetrics();
       this.renderGrid();
@@ -843,14 +982,15 @@
     }
 
     onToggleRowSelect(rowId, checked) {
+      const key = String(rowId);
       if (checked) {
-        this.selectedRows.add(rowId);
+        this.selectedRows.add(key);
       } else {
-        this.selectedRows.delete(rowId);
+        this.selectedRows.delete(key);
       }
       this.updateBulkDeleteButton();
 
-      const tr = document.querySelector(`#masterTableBody tr[data-id="${rowId}"]`);
+      const tr = document.querySelector(`#masterTableBody tr[data-id="${key}"]`);
       if (tr) {
         if (checked) tr.classList.add('row-selected');
         else tr.classList.remove('row-selected');
@@ -860,7 +1000,7 @@
     onToggleSelectAll(checked) {
       const processed = this.getProcessedRows();
       if (checked) {
-        processed.forEach(r => this.selectedRows.add(r.id || r._tempId));
+        processed.forEach(r => this.selectedRows.add(String(r.id ?? r._tempId)));
       } else {
         this.selectedRows.clear();
       }
@@ -925,10 +1065,14 @@
         return;
       }
 
+      this.allRows = Array.from(this.originalRowsMap.values()).map(r => ({ ...r }));
       this.newRows = [];
       this.modifiedMap.clear();
       this.deletedIds.clear();
       this.selectedRows.clear();
+      const selectAllEl = document.getElementById('selectAllCheckbox');
+      if (selectAllEl) selectAllEl.checked = false;
+      this.updateBulkDeleteButton();
       this.updateSaveButtonState();
       this.updateMetrics();
       this.renderGrid();
@@ -962,8 +1106,11 @@
         return;
       }
 
-      this.saveBtn.disabled = true;
-      this.saveBtn.textContent = 'Saving Changes...';
+      const origSaveHtml = this.saveBtn ? this.saveBtn.innerHTML : '';
+      if (this.saveBtn) {
+        this.saveBtn.disabled = true;
+        this.saveBtn.textContent = 'Saving Changes...';
+      }
 
       const results = {
         created: { success: 0, failed: 0, details: [] },
@@ -974,71 +1121,149 @@
       try {
         // Step A: Bulk Create
         if (this.newRows.length > 0) {
-          const resp = await fetch(`${this.apiUrl}?module=${this.config.module_key}&action=bulk_create`, {
+          const newRowsSnapshot = [...this.newRows];
+          const payloadRows = newRowsSnapshot.map(r => this.buildRowPayload(r));
+          const resp = await fetch(`${this.apiUrl}?module=${encodeURIComponent(this.config.module_key)}&action=bulk_create`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ records: this.newRows })
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json'
+            },
+            body: JSON.stringify({ rows: payloadRows })
           });
-          const res = await resp.json();
-          if (res.status === 'success' && res.data) {
-            results.created.success = res.data.success_count || 0;
-            results.created.failed = res.data.failure_count || 0;
-            results.created.details = res.data.results || [];
+          const res = await this.parseJsonResponse(resp);
+          const bulkData = (res.data && typeof res.data === 'object' && !Array.isArray(res.data)) ? res.data : res;
+          const hasBatchResults = Array.isArray(bulkData.results);
+
+          if ((resp.ok || resp.status === 422) && hasBatchResults && (res.success === true || res.status === 'success')) {
+            results.created.success = Number(bulkData.success_count || 0);
+            results.created.failed = Number(bulkData.failure_count || 0);
+            results.created.details = bulkData.results;
+
+            if (results.created.failed === 0) {
+              this.newRows = [];
+            } else if (bulkData.results.length === newRowsSnapshot.length) {
+              this.newRows = newRowsSnapshot.filter((_, idx) => {
+                const rowRes = bulkData.results[idx];
+                return !(rowRes && String(rowRes.status || '').toUpperCase() === 'SUCCESS');
+              });
+            }
           } else {
-            results.created.failed = this.newRows.length;
-            results.created.details = [{ message: res.message || 'Bulk creation failed' }];
+            results.created.failed = newRowsSnapshot.length;
+            results.created.details = [{ status: 'FAILED', message: res.message || `Bulk creation failed (HTTP ${resp.status})` }];
           }
         }
 
         // Step B: Bulk Update
         if (this.modifiedMap.size > 0) {
-          const modifiedRecords = Array.from(this.modifiedMap.values());
-          const resp = await fetch(`${this.apiUrl}?module=${this.config.module_key}&action=bulk_update`, {
+          const modifiedEntries = Array.from(this.modifiedMap.entries());
+          const payloadRows = modifiedEntries.map(([, r]) => this.buildRowPayload(r));
+          const resp = await fetch(`${this.apiUrl}?module=${encodeURIComponent(this.config.module_key)}&action=bulk_update`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ records: modifiedRecords })
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json'
+            },
+            body: JSON.stringify({ rows: payloadRows })
           });
-          const res = await resp.json();
-          if (res.status === 'success' && res.data) {
-            results.updated.success = res.data.success_count || 0;
-            results.updated.failed = res.data.failure_count || 0;
-            results.updated.details = res.data.results || [];
+          const res = await this.parseJsonResponse(resp);
+          const bulkData = (res.data && typeof res.data === 'object' && !Array.isArray(res.data)) ? res.data : res;
+          const hasBatchResults = Array.isArray(bulkData.results);
+
+          if ((resp.ok || resp.status === 422) && hasBatchResults && (res.success === true || res.status === 'success')) {
+            results.updated.success = Number(bulkData.success_count || 0);
+            results.updated.failed = Number(bulkData.failure_count || 0);
+            results.updated.details = bulkData.results;
+
+            if (results.updated.failed === 0) {
+              this.modifiedMap.clear();
+            } else if (bulkData.results.length === modifiedEntries.length) {
+              modifiedEntries.forEach(([id], idx) => {
+                const rowRes = bulkData.results[idx];
+                if (rowRes && String(rowRes.status || '').toUpperCase() === 'SUCCESS') {
+                  this.modifiedMap.delete(id);
+                }
+              });
+            }
           } else {
-            results.updated.failed = modifiedRecords.length;
-            results.updated.details = [{ message: res.message || 'Bulk update failed' }];
+            results.updated.failed = modifiedEntries.length;
+            results.updated.details = [{ status: 'FAILED', message: res.message || `Bulk update failed (HTTP ${resp.status})` }];
           }
         }
 
         // Step C: Bulk Delete
         if (this.deletedIds.size > 0) {
           const delIds = Array.from(this.deletedIds);
-          const resp = await fetch(`${this.apiUrl}?module=${this.config.module_key}&action=bulk_delete`, {
+          const resp = await fetch(`${this.apiUrl}?module=${encodeURIComponent(this.config.module_key)}&action=bulk_delete`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json'
+            },
             body: JSON.stringify({ ids: delIds })
           });
-          const res = await resp.json();
-          if (res.status === 'success' && res.data) {
-            results.deleted.success = res.data.success_count || 0;
-            results.deleted.failed = res.data.failure_count || 0;
-            results.deleted.details = res.data.results || [];
+          const res = await this.parseJsonResponse(resp);
+          const bulkData = (res.data && typeof res.data === 'object' && !Array.isArray(res.data)) ? res.data : res;
+          const hasBatchResults = Array.isArray(bulkData.results);
+
+          if (resp.ok && hasBatchResults && (res.success === true || res.status === 'success')) {
+            results.deleted.success = Number(bulkData.success_count || 0);
+            results.deleted.failed = Number(bulkData.failure_count || 0);
+            results.deleted.details = bulkData.results;
+
+            if (results.deleted.failed === 0) {
+              this.deletedIds.clear();
+            } else {
+              bulkData.results.forEach(rowRes => {
+                if (rowRes && String(rowRes.status || '').toUpperCase() === 'SUCCESS' && rowRes.id !== undefined) {
+                  this.deletedIds.delete(Number(rowRes.id));
+                }
+              });
+            }
           } else {
             results.deleted.failed = delIds.length;
-            results.deleted.details = [{ message: res.message || 'Bulk delete failed' }];
+            results.deleted.details = [{ status: 'FAILED', message: res.message || `Bulk delete failed (HTTP ${resp.status})` }];
           }
         }
 
         // Show comprehensive results
         this.openResultsModal(results);
 
-        // Reload data from DB to ensure 100% synchronized state
-        await this.loadData();
+        // Surface any deactivation reference warnings for customer Trial Balance mappings
+        const warnings = [];
+        [...results.updated.details, ...results.deleted.details].forEach(d => {
+          if (d && d.warning) warnings.push(d.warning);
+          else if (d && d.referenced && Number(d.ref_count || 0) > 0 && d.message) warnings.push(d.message);
+        });
+        const warnBanner = document.getElementById('masterDeactivationWarning');
+        const warnText = document.getElementById('masterDeactivationWarningText');
+        if (warnings.length > 0) {
+          if (warnBanner && warnText) {
+            warnText.textContent = warnings[0] + (warnings.length > 1 ? ` (+${warnings.length - 1} more warning(s))` : '');
+            warnBanner.style.display = 'flex';
+          }
+          this.showToast(warnings[0], 'warning');
+        }
+
+        const totalSuccess = results.created.success + results.updated.success + results.deleted.success;
+        const totalFailed = results.created.failed + results.updated.failed + results.deleted.failed;
+        if (totalSuccess > 0 && totalFailed === 0 && warnings.length === 0) {
+          this.showToast(`Successfully saved ${totalSuccess} record(s).`, 'success');
+        } else if (totalFailed > 0) {
+          this.showToast(`${totalSuccess} saved, ${totalFailed} failed. Review details in the results dialog.`, 'warning');
+        }
+
+        // Reload data from DB without triggering discard confirmation
+        await this.loadData(true);
 
       } catch (err) {
         console.error('Error executing saveChanges:', err);
-        this.showToast('Network error persistence failure', 'error');
+        this.showToast(err.message || 'Network error persistence failure', 'error');
       } finally {
-        this.saveBtn.textContent = 'Save Changes';
+        if (this.saveBtn) {
+          this.saveBtn.innerHTML = origSaveHtml;
+          this.saveBadge = document.getElementById('saveBadgeCount');
+        }
         this.updateSaveButtonState();
       }
     }
@@ -1086,17 +1311,21 @@
         html += `<tr><td colspan="4" style="padding: 1rem; text-align: center; color: #64748B;">No changes were persisted.</td></tr>`;
       } else {
         allDetails.forEach(item => {
-          const isOk = item.success !== false;
+          const isOk = item.status
+            ? String(item.status).toUpperCase() === 'SUCCESS'
+            : (item.success !== false);
+          const codeText = this.escapeHtml(item.code || item.id || '—');
+          const msgText = this.escapeHtml(item.message || (isOk ? 'Success' : 'Failed'));
           html += `
             <tr style="border-bottom: 1px solid #EEF2F6;">
-              <td style="padding: 0.45rem 0.75rem; font-weight: 600;">${item.op}</td>
-              <td style="padding: 0.45rem 0.75rem; font-family: monospace; font-weight: 700; color: #0369A1;">${item.code || item.id || '—'}</td>
+              <td style="padding: 0.45rem 0.75rem; font-weight: 600;">${this.escapeHtml(item.op)}</td>
+              <td style="padding: 0.45rem 0.75rem; font-family: monospace; font-weight: 700; color: #0369A1;">${codeText}</td>
               <td style="padding: 0.45rem 0.75rem; text-align: center;">
                 <span class="c360-badge ${isOk ? 'c360-badge-green' : 'c360-badge-gray'}" style="${!isOk ? 'background: #FEF2F2; color: #DC2626; border-color: #FECACA;' : ''}">
                   ${isOk ? '✔ OK' : '✖ Rejected'}
                 </span>
               </td>
-              <td style="padding: 0.45rem 0.75rem; color: ${isOk ? '#065F46' : '#991B1B'};">${item.message || 'Success'}</td>
+              <td style="padding: 0.45rem 0.75rem; color: ${isOk ? '#065F46' : '#991B1B'};">${msgText}</td>
             </tr>
           `;
         });
@@ -1167,10 +1396,11 @@
         const endpoint = `${this.apiUrl}?module=${encodeURIComponent(this.config.module_key)}&action=parse_file`;
         const resp = await fetch(endpoint, {
           method: 'POST',
+          headers: { 'Accept': 'application/json' },
           body: formData
         });
 
-        const json = await resp.json();
+        const json = await this.parseJsonResponse(resp);
 
         if (!resp.ok || !json.success) {
           throw new Error(json.message || 'Server error while parsing spreadsheet file.');
@@ -1255,8 +1485,8 @@
 
       processed.forEach(row => {
         const line = cols.map(c => {
-          let val = String(row[c] || '').replace(/"/g, '""');
-          if (val.includes(',') || val.includes('\n')) val = `"${val}"`;
+          let val = String(row[c] ?? '').replace(/"/g, '""');
+          if (val.includes(',') || val.includes('\n') || val.includes('"')) val = `"${val}"`;
           return val;
         }).join(',');
         csv += line + '\n';
@@ -1353,16 +1583,20 @@
     }
 
     updateMetrics() {
-      const processed = this.getProcessedRows();
-      const activeCount = processed.filter(r => (r.status || 'Active') === 'Active').length;
-      const inactiveCount = processed.filter(r => (r.status || 'Active') === 'Inactive').length;
+      const allActiveDataset = [
+        ...this.newRows,
+        ...this.allRows.filter(r => !this.deletedIds.has(Number(r.id)))
+      ];
+      const totalCount = allActiveDataset.length;
+      const activeCount = allActiveDataset.filter(r => String(r.status || 'Active').toLowerCase() === 'active').length;
+      const inactiveCount = allActiveDataset.filter(r => String(r.status || 'Active').toLowerCase() === 'inactive').length;
       const unsavedCount = this.newRows.length + this.modifiedMap.size + this.deletedIds.size;
 
       const totalBadge = document.getElementById('totalCountBadge');
-      if (totalBadge) totalBadge.textContent = `${this.allRows.length + this.newRows.length} Total`;
+      if (totalBadge) totalBadge.textContent = `${totalCount} Total`;
 
       const kpiTotal = document.getElementById('kpiTotalCount');
-      if (kpiTotal) kpiTotal.textContent = this.allRows.length + this.newRows.length;
+      if (kpiTotal) kpiTotal.textContent = totalCount;
 
       const kpiActive = document.getElementById('kpiActiveCount');
       if (kpiActive) kpiActive.textContent = activeCount;
@@ -1389,7 +1623,7 @@
       if (type === 'error')   icon = '✖';
       if (type === 'warning') icon = '⚠';
 
-      toast.innerHTML = `<span>${icon}</span><span style="flex: 1;">${message}</span>`;
+      toast.innerHTML = `<span>${icon}</span><span style="flex: 1;">${this.escapeHtml(message)}</span>`;
       container.appendChild(toast);
 
       setTimeout(() => {

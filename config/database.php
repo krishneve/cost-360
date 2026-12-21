@@ -40,8 +40,52 @@ if (file_exists($envFile)) {
     loadEnv($envFile);
 }
 
+if (!function_exists('resolveDbEnvValue')) {
+    /**
+     * Resolves an environment variable safely across $_ENV, $_SERVER, and getenv().
+     * Checks thread-safe superglobals first so Apache ZTS worker threads always see .env values.
+     */
+    function resolveDbEnvValue(array $keys, $default = null) {
+        foreach ($keys as $key) {
+            if (isset($_ENV[$key]) && $_ENV[$key] !== '') {
+                return $_ENV[$key];
+            }
+            if (isset($_SERVER[$key]) && $_SERVER[$key] !== '') {
+                return $_SERVER[$key];
+            }
+            $envVal = getenv($key);
+            if ($envVal !== false && $envVal !== '') {
+                return $envVal;
+            }
+        }
+        return $default;
+    }
+}
+
+if (!function_exists('resolveDbEnvConfig')) {
+    /**
+     * Returns resolved PostgreSQL connection settings from .env / environment.
+     */
+    function resolveDbEnvConfig(): array {
+        // Re-ensure .env is loaded into $_ENV/$_SERVER for the current request if missing
+        $envFile = __DIR__ . '/../.env';
+        if ((!isset($_ENV['DB_HOST']) || !isset($_ENV['DB_PASSWORD'])) && file_exists($envFile) && function_exists('loadEnv')) {
+            loadEnv($envFile);
+        }
+
+        return [
+            'host'     => (string)resolveDbEnvValue(['DB_HOST', 'PGHOST'], 'localhost'),
+            'port'     => (string)resolveDbEnvValue(['DB_PORT', 'PGPORT'], '5432'),
+            'dbname'   => (string)resolveDbEnvValue(['DB_NAME', 'PGDATABASE'], 'cost360-neon-local'),
+            'user'     => (string)resolveDbEnvValue(['DB_USER', 'PGUSER'], 'postgres'),
+            'password' => (string)resolveDbEnvValue(['DB_PASSWORD', 'PGPASSWORD'], ''),
+            'sslmode'  => resolveDbEnvValue(['DB_SSLMODE', 'PGSSLMODE'], null),
+        ];
+    }
+}
+
 // Ensure local application timezone (Asia/Kolkata by default)
-$appTimezone = getenv('APP_TIMEZONE') ?: 'Asia/Kolkata';
+$appTimezone = resolveDbEnvValue(['APP_TIMEZONE'], 'Asia/Kolkata');
 date_default_timezone_set($appTimezone);
 
 if (!function_exists('getDbConnection')) {
@@ -57,12 +101,13 @@ if (!function_exists('getDbConnection')) {
             }
         }
 
-        $host = $_ENV['DB_HOST'] ?? $_SERVER['DB_HOST'] ?? getenv('DB_HOST') ?: (getenv('PGHOST') ?: 'localhost');
-        $port = $_ENV['DB_PORT'] ?? $_SERVER['DB_PORT'] ?? getenv('DB_PORT') ?: (getenv('PGPORT') ?: '5432');
-        $dbname = $_ENV['DB_NAME'] ?? $_SERVER['DB_NAME'] ?? getenv('DB_NAME') ?: (getenv('PGDATABASE') ?: 'cost360-neon-local');
-        $user = $_ENV['DB_USER'] ?? $_SERVER['DB_USER'] ?? getenv('DB_USER') ?: (getenv('PGUSER') ?: 'postgres');
-        $password = $_ENV['DB_PASSWORD'] ?? $_SERVER['DB_PASSWORD'] ?? getenv('DB_PASSWORD') ?: (getenv('PGPASSWORD') ?: '');
-        $sslmode = $_ENV['DB_SSLMODE'] ?? $_SERVER['DB_SSLMODE'] ?? getenv('DB_SSLMODE') ?: (getenv('PGSSLMODE') ?: null);
+        $cfg = resolveDbEnvConfig();
+        $host = $cfg['host'];
+        $port = $cfg['port'];
+        $dbname = $cfg['dbname'];
+        $user = $cfg['user'];
+        $password = $cfg['password'];
+        $sslmode = $cfg['sslmode'];
 
         $dsnOptions = [];
         $isNeon = (strpos($host, 'neon.tech') !== false);
@@ -138,7 +183,11 @@ if (!function_exists('getCustomerDatabaseMapping')) {
             $chkCust = $centralPdo->prepare("SELECT customer_id FROM customers WHERE customer_id = :cid LIMIT 1");
             $chkCust->execute([':cid' => $cid]);
             if ($chkCust->fetch()) {
-                $dbName = "cust_" . $cid;
+                // Prefer canonical cust<ID> if it exists (or legacy cust_<ID> if present), defaulting to cust<ID>
+                $chkPg = $centralPdo->prepare("SELECT datname FROM pg_database WHERE datname IN (:canonical, :legacy) ORDER BY CASE WHEN datname = :canonical THEN 0 ELSE 1 END LIMIT 1");
+                $chkPg->execute([':canonical' => "cust{$cid}", ':legacy' => "cust_{$cid}"]);
+                $dbName = (string)($chkPg->fetchColumn() ?: ("cust" . $cid));
+
                 $insMap = $centralPdo->prepare("
                     INSERT INTO customer_databases (customer_id, database_name, status, created_at, initialized_at)
                     VALUES (:cid, :dbname, 'Active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
@@ -293,11 +342,12 @@ if (!function_exists('getCustomerDbConnection')) {
             return $customerPdos[$dbName];
         }
 
-        $host = $_ENV['PGHOST'] ?? (getenv('PGHOST') ?: ($_ENV['DB_HOST'] ?? (getenv('DB_HOST') ?: 'localhost')));
-        $port = $_ENV['PGPORT'] ?? (getenv('PGPORT') ?: ($_ENV['DB_PORT'] ?? (getenv('DB_PORT') ?: '5432')));
-        $user = $_ENV['PGUSER'] ?? (getenv('PGUSER') ?: ($_ENV['DB_USER'] ?? (getenv('DB_USER') ?: 'neondb_owner')));
-        $password = $_ENV['PGPASSWORD'] ?? (getenv('PGPASSWORD') ?: ($_ENV['DB_PASSWORD'] ?? (getenv('DB_PASSWORD') ?: '')));
-        $sslmode = $_ENV['PGSSLMODE'] ?? (getenv('PGSSLMODE') ?: ($_ENV['DB_SSLMODE'] ?? (getenv('DB_SSLMODE') ?: null)));
+        $cfg = resolveDbEnvConfig();
+        $host = $cfg['host'];
+        $port = $cfg['port'];
+        $user = $cfg['user'];
+        $password = $cfg['password'];
+        $sslmode = $cfg['sslmode'];
 
         $dsnOptions = [];
         $isNeon = (strpos($host, 'neon.tech') !== false);
@@ -344,8 +394,10 @@ if (!function_exists('getCustomerDbConnection')) {
                 $globalPdo = getDbConnection();
                 $chkDb = $globalPdo->prepare("SELECT 1 FROM pg_database WHERE datname = :dbname");
                 $chkDb->execute([':dbname' => $dbName]);
+                $wasCreated = false;
                 if (!$chkDb->fetch()) {
                     $globalPdo->exec("CREATE DATABASE \"{$dbName}\"");
+                    $wasCreated = true;
                 }
                 foreach ($dsnOptions as $dsn) {
                     try {
@@ -355,6 +407,9 @@ if (!function_exists('getCustomerDbConnection')) {
                             PDO::ATTR_EMULATE_PREPARES => false,
                             PDO::ATTR_TIMEOUT => 15,
                         ]);
+                        if ($wasCreated && function_exists('initializeCustomerDbPermissions')) {
+                            initializeCustomerDbPermissions($custPdo, $user);
+                        }
                         $customerPdos[$dbName] = $custPdo;
                         if ($cid !== null) {
                             $customerPdos[$cid] = $custPdo;
@@ -400,9 +455,10 @@ if (!function_exists('provisionCustomerDatabase')) {
         // Customer DB Naming Convention: cust<ID> (e.g. cust1, cust71)
         $dbName = "cust" . $cid;
 
-        $host = getenv('PGHOST') ?: getenv('DB_HOST') ?: 'localhost';
-        $port = (int)(getenv('PGPORT') ?: getenv('DB_PORT') ?: 5432);
-        $user = getenv('PGUSER') ?: getenv('DB_USER') ?: 'neondb_owner';
+        $cfg = resolveDbEnvConfig();
+        $host = $cfg['host'];
+        $port = (int)$cfg['port'];
+        $user = $cfg['user'];
 
         try {
             // 1. Create PostgreSQL Database if it does not exist
@@ -413,8 +469,14 @@ if (!function_exists('provisionCustomerDatabase')) {
                 $globalPdo->exec("CREATE DATABASE \"{$dbName}\"");
             }
 
-            // 2. IMPORTANT: Database remains completely empty.
-            // DO NOT create any business schemas, tables, or sample records during customer creation.
+            // 2. Database remains empty of business tables initially; initialize least-privilege ACLs & default privileges
+            $permInitResult = null;
+            try {
+                $newCustPdo = getCustomerDbConnection($dbName);
+                $permInitResult = initializeCustomerDbPermissions($newCustPdo, $user, ['postgres']);
+            } catch (Throwable $permEx) {
+                error_log("Customer DB Permission Init Warning ({$dbName}): " . $permEx->getMessage());
+            }
 
             // 3. Update or Insert mapping in customer_databases table in Global DB
             $chkMapping = $globalPdo->prepare("SELECT id FROM customer_databases WHERE customer_id = :cid LIMIT 1");
@@ -462,7 +524,8 @@ if (!function_exists('provisionCustomerDatabase')) {
                 'database_name' => $dbName,
                 'status' => 'Active',
                 'tables' => [],
-                'message' => "Customer database '{$dbName}' provisioned successfully (initially empty)."
+                'permissions' => $permInitResult,
+                'message' => "Customer database '{$dbName}' provisioned successfully with least-privilege permissions (initially empty)."
             ];
         } catch (Throwable $e) {
             error_log("Customer Database Provisioning Failure (Customer ID: {$cid}): " . $e->getMessage());
@@ -473,5 +536,163 @@ if (!function_exists('provisionCustomerDatabase')) {
                 'error' => $e->getMessage()
             ];
         }
+    }
+}
+
+if (!function_exists('initializeCustomerDbPermissions')) {
+    /**
+     * Configures idempotent, least-privilege PostgreSQL grants & ALTER DEFAULT PRIVILEGES
+     * inside a Customer Database for the application role (never grants superuser).
+     * Grants every schema/table/sequence owned or grantable by the active connection
+     * without aborting if legacy objects are owned by another role (e.g. postgres).
+     */
+    function initializeCustomerDbPermissions(PDO $custPdo, ?string $appRole = null, array $extraCreatorRoles = []): array {
+        $cfg = resolveDbEnvConfig();
+        $role = trim((string)($appRole ?: $cfg['user'] ?: 'cost360_dev'));
+        if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $role)) {
+            throw new InvalidArgumentException("Invalid PostgreSQL application role identifier.");
+        }
+
+        $currentDb = (string)$custPdo->query("SELECT current_database()")->fetchColumn();
+        $currentUser = (string)$custPdo->query("SELECT current_user")->fetchColumn();
+        $isSuper = (bool)$custPdo->query("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")->fetchColumn();
+
+        $applied = [];
+        $skipped = [];
+
+        $runStmt = static function (string $sql, string $label) use ($custPdo, &$applied, &$skipped): void {
+            try {
+                $custPdo->exec($sql);
+                $applied[] = $label;
+            } catch (Throwable $e) {
+                $skipped[] = ['label' => $label, 'sql' => $sql, 'reason' => $e->getMessage()];
+            }
+        };
+
+        // Database & public schema access
+        if (preg_match('/^[A-Za-z0-9_\-]+$/', $currentDb)) {
+            $runStmt("GRANT CONNECT, TEMP ON DATABASE \"{$currentDb}\" TO \"{$role}\"", "GRANT CONNECT, TEMP ON DATABASE {$currentDb}");
+        }
+        $runStmt("GRANT USAGE, CREATE ON SCHEMA public TO \"{$role}\"", "GRANT USAGE, CREATE ON SCHEMA public");
+
+        // Per-table least-privilege grants (SELECT, INSERT, UPDATE, DELETE) so one postgres-owned table does not block others
+        $tables = $custPdo->query("
+            SELECT c.relname, pg_get_userbyid(c.relowner) AS owner
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relkind IN ('r','p')
+            ORDER BY c.relname
+        ")->fetchAll(PDO::FETCH_ASSOC);
+
+        foreach ($tables as $t) {
+            $tName = $t['relname'];
+            if (!preg_match('/^[A-Za-z0-9_]+$/', $tName)) continue;
+            $sql = "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.\"{$tName}\" TO \"{$role}\"";
+            if ($isSuper || $t['owner'] === $currentUser) {
+                $runStmt($sql, "TABLE public.{$tName}");
+            } else {
+                $skipped[] = ['label' => "TABLE public.{$tName}", 'owner' => $t['owner'], 'sql' => $sql . ';', 'reason' => "Owned by {$t['owner']}"];
+            }
+        }
+
+        // Per-sequence least-privilege grants (USAGE, SELECT, UPDATE)
+        $seqs = $custPdo->query("
+            SELECT c.relname, pg_get_userbyid(c.relowner) AS owner
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relkind = 'S'
+            ORDER BY c.relname
+        ")->fetchAll(PDO::FETCH_ASSOC);
+
+        foreach ($seqs as $s) {
+            $sName = $s['relname'];
+            if (!preg_match('/^[A-Za-z0-9_]+$/', $sName)) continue;
+            $sql = "GRANT USAGE, SELECT, UPDATE ON SEQUENCE public.\"{$sName}\" TO \"{$role}\"";
+            if ($isSuper || $s['owner'] === $currentUser) {
+                $runStmt($sql, "SEQUENCE public.{$sName}");
+            } else {
+                $skipped[] = ['label' => "SEQUENCE public.{$sName}", 'owner' => $s['owner'], 'sql' => $sql . ';', 'reason' => "Owned by {$s['owner']}"];
+            }
+        }
+
+        // Default privileges for future tables/sequences created in schema public
+        $creatorRoles = array_unique(array_merge([$currentUser, $role], $extraCreatorRoles));
+        foreach ($creatorRoles as $cr) {
+            $cr = trim((string)$cr);
+            if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $cr)) continue;
+            $sqlTbl = "ALTER DEFAULT PRIVILEGES FOR ROLE \"{$cr}\" IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO \"{$role}\"";
+            $sqlSeq = "ALTER DEFAULT PRIVILEGES FOR ROLE \"{$cr}\" IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO \"{$role}\"";
+            if ($isSuper || $cr === $currentUser) {
+                $runStmt($sqlTbl, "DEFAULT PRIVILEGES TABLES FOR {$cr}");
+                $runStmt($sqlSeq, "DEFAULT PRIVILEGES SEQUENCES FOR {$cr}");
+            } else {
+                $skipped[] = ['label' => "DEFAULT PRIVILEGES FOR {$cr}", 'owner' => $cr, 'sql' => "{$sqlTbl};\n{$sqlSeq};", 'reason' => "Requires role {$cr} or superuser"];
+            }
+        }
+
+        return [
+            'database' => $currentDb,
+            'app_role' => $role,
+            'executed_by' => $currentUser,
+            'applied_count' => count($applied),
+            'skipped_count' => count($skipped),
+            'applied' => $applied,
+            'skipped' => $skipped
+        ];
+    }
+}
+
+if (!function_exists('ensureCustomerObjectPrivileges')) {
+    /**
+     * Ensures least-privilege grants are applied to a specific newly created/migrated
+     * customer table and its owned sequences (never fails if table is owned by another role).
+     */
+    function ensureCustomerObjectPrivileges(PDO $custPdo, string $tableName, ?string $appRole = null): void {
+        $clean = strtolower(trim($tableName));
+        if (!preg_match('/^[a-z_][a-z0-9_]*$/', $clean)) {
+            return;
+        }
+        $cfg = resolveDbEnvConfig();
+        $role = trim((string)($appRole ?: $cfg['user'] ?: 'cost360_dev'));
+        if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $role)) {
+            return;
+        }
+
+        try {
+            $metaStmt = $custPdo->prepare("
+                SELECT pg_get_userbyid(c.relowner) AS owner
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public' AND c.relname = :tname AND c.relkind IN ('r','p')
+                LIMIT 1
+            ");
+            $metaStmt->execute([':tname' => $clean]);
+            $tblOwner = $metaStmt->fetchColumn();
+            if (!$tblOwner) {
+                return;
+            }
+            $custPdo->exec("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.\"{$clean}\" TO \"{$role}\"");
+        } catch (Throwable $e) {
+            error_log("Privilege grant note on public.{$clean}: " . $e->getMessage());
+        }
+
+        try {
+            $seqStmt = $custPdo->prepare("
+                SELECT s.relname
+                FROM pg_class t
+                JOIN pg_namespace tn ON tn.oid = t.relnamespace
+                JOIN pg_depend d ON d.refobjid = t.oid AND d.deptype IN ('a', 'i')
+                JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S'
+                WHERE tn.nspname = 'public' AND t.relname = :tname
+            ");
+            $seqStmt->execute([':tname' => $clean]);
+            foreach ($seqStmt->fetchAll(PDO::FETCH_COLUMN) as $seqName) {
+                if (preg_match('/^[A-Za-z0-9_]+$/', (string)$seqName)) {
+                    try {
+                        $custPdo->exec("GRANT USAGE, SELECT, UPDATE ON SEQUENCE public.\"{$seqName}\" TO \"{$role}\"");
+                    } catch (Throwable $se) {}
+                }
+            }
+        } catch (Throwable $e) {}
     }
 }

@@ -17,8 +17,7 @@
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../config/classification_masters.php';
 
-$customerId = isset($argv[1]) && is_numeric($argv[1]) ? (int)$argv[1] : 1;
-$companyCode = isset($argv[2]) && trim($argv[2]) !== '' ? trim($argv[2]) : 'ABC01';
+$companyCode = isset($argv[1]) && trim($argv[1]) !== '' ? trim($argv[1]) : 'GLOBAL';
 
 $globalPdo = getDbConnection();
 $adminUser = $globalPdo->query("SELECT user_id, username FROM public.users ORDER BY user_id ASC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
@@ -28,19 +27,17 @@ if (!$adminUser) {
 }
 
 $userContext = [
-    'customer_id'  => $customerId,
     'company_code' => $companyCode,
     'user_id'      => (int)$adminUser['user_id'],
     'username'     => $adminUser['username'],
 ];
 
-$custPdo = getCustomerDbConnection($customerId);
-ensureClassificationMastersTablesExist($custPdo);
+$custPdo = $globalPdo;
+ensureClassificationMastersTablesExist($globalPdo);
 
 function seedMasterTree(PDO $custPdo, string $masterKey, array $records, array $userContext): array {
     $cfg = getClassificationMasterConfig($masterKey);
     $table = $cfg['table'];
-    $companyCode = $userContext['company_code'];
 
     $codeToId = [];
     $inserted = 0;
@@ -48,8 +45,8 @@ function seedMasterTree(PDO $custPdo, string $masterKey, array $records, array $
 
     foreach ($records as $rec) {
         $code = $rec['code'];
-        $chk = $custPdo->prepare("SELECT id FROM public.{$table} WHERE company_code = ? AND UPPER(code) = UPPER(?) AND deleted_at IS NULL LIMIT 1");
-        $chk->execute([$companyCode, $code]);
+        $chk = $custPdo->prepare("SELECT id FROM public.{$table} WHERE UPPER(code) = UPPER(?) AND deleted_at IS NULL LIMIT 1");
+        $chk->execute([$code]);
         $existingId = $chk->fetchColumn();
 
         if ($existingId) {
@@ -130,7 +127,7 @@ $r1 = seedMasterTree($custPdo, 'mis', $misSeed, $userContext);
 $r2 = seedMasterTree($custPdo, 'schedule_iii', $sch3Seed, $userContext);
 $r3 = seedMasterTree($custPdo, 'costing_basis', $cbSeed, $userContext);
 
-echo "Seed complete for Customer {$customerId} (Company: {$companyCode}) using user_id={$userContext['user_id']}:\n";
+echo "Seed complete for Global DB (cost360-neon-local, Company Scope: {$companyCode}) using user_id={$userContext['user_id']}:\n";
 echo "  MIS Master:           inserted={$r1['inserted']}, skipped={$r1['skipped']}\n";
 echo "  Schedule III Master:  inserted={$r2['inserted']}, skipped={$r2['skipped']}\n";
 echo "  Costing Basis Master: inserted={$r3['inserted']}, skipped={$r3['skipped']}\n";

@@ -77,6 +77,43 @@ function reconcileTrialBalance(PDO $custPdo, array $options = []): array {
         $params[] = $periodId;
     }
 
+    $plantScope = trim((string)($options['plant_code'] ?? ($options['location_code'] ?? '')));
+    $tbCols = [];
+    try {
+        $tbCols = $custPdo->query("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='trial_balance'")->fetchAll(PDO::FETCH_COLUMN);
+    } catch (Throwable $e) {}
+    $hasSrcSheet = in_array('source_sheet_name', $tbCols, true);
+    $hasLocCode  = in_array('location_code', $tbCols, true);
+
+    if ($plantScope !== '') {
+        if (strcasecmp($plantScope, 'Conso') === 0) {
+            if ($hasSrcSheet && $hasLocCode) {
+                $whereClauses[] = "(LOWER(COALESCE(source_sheet_name, '')) = 'conso' OR LOWER(COALESCE(location_code, '')) = 'conso')";
+            } elseif ($hasSrcSheet) {
+                $whereClauses[] = "LOWER(COALESCE(source_sheet_name, '')) = 'conso'";
+            } elseif ($hasLocCode) {
+                $whereClauses[] = "LOWER(COALESCE(location_code, '')) = 'conso'";
+            }
+        } else {
+            if ($hasSrcSheet && $hasLocCode) {
+                $whereClauses[] = "(LOWER(COALESCE(source_sheet_name, '')) = LOWER(?) OR LOWER(COALESCE(location_code, '')) = LOWER(?))";
+                $params[] = $plantScope;
+                $params[] = $plantScope;
+            } elseif ($hasLocCode) {
+                $whereClauses[] = "LOWER(COALESCE(location_code, '')) = LOWER(?)";
+                $params[] = $plantScope;
+            }
+        }
+    } elseif (empty($options['include_conso'])) {
+        // Never blindly sum Conso sheet balances with operational plant balances
+        if ($hasSrcSheet) {
+            $whereClauses[] = "LOWER(COALESCE(source_sheet_name, '')) <> 'conso'";
+        }
+        if ($hasLocCode) {
+            $whereClauses[] = "LOWER(COALESCE(location_code, '')) <> 'conso'";
+        }
+    }
+
     $whereSql = !empty($whereClauses) ? "WHERE " . implode(' AND ', $whereClauses) : "";
     $sql = "
         SELECT id, customer_code, company_code, division_code, location_code,
@@ -90,9 +127,21 @@ function reconcileTrialBalance(PDO $custPdo, array $options = []): array {
         ORDER BY acc_code ASC, id ASC
     ";
 
-    $stmt = $custPdo->prepare($sql);
-    $stmt->execute($params);
-    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    try {
+        $stmt = $custPdo->prepare($sql);
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {
+        if (str_contains($e->getMessage(), '42501') || stripos($e->getMessage(), 'permission denied') !== false) {
+            return [
+                'ok'          => false,
+                'status'      => 'Permission Denied',
+                'status_code' => 'DB_PERMISSION_DENIED',
+                'message'     => "Database permission denied reading public.trial_balance for configured DB user."
+            ];
+        }
+        throw $e;
+    }
 
     // Empty dataset handling
     if (empty($rows)) {

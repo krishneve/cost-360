@@ -17,6 +17,7 @@
 
 require_once __DIR__ . '/database.php';
 require_once __DIR__ . '/upload_centre.php';
+require_once __DIR__ . '/masters.php';
 
 /**
  * Returns the immutable catalogue registry of all 11 supported upload datasets.
@@ -678,6 +679,51 @@ function getReportableDatasetsCatalogue(PDO $custPdo, array $context = []): arra
 
     foreach ($registry as $key => $def) {
         $tableName = $def['target_table'];
+        if ($def['dataset_key'] === '04_COST_CENTER_MASTER') {
+            $tableExists = false;
+            $recordCount = 0;
+            $scopedCount = 0;
+            $latestRecordAt = null;
+            try {
+                $globalPdo = getDbConnection();
+                if ($globalPdo->query("SELECT to_regclass('public.cost_center_master')")->fetchColumn()) {
+                    $tableExists = true;
+                    $availableDatasetsCount++;
+                    $ccSchema = getCostCenterSchemaInfo($globalPdo);
+                    $gStmt = $globalPdo->query("
+                        SELECT count(*), max(created_at)
+                        FROM public.cost_center_master
+                        WHERE {$ccSchema['scope_where']}
+                    ");
+                    $gRow = $gStmt->fetch(PDO::FETCH_NUM);
+                    $recordCount = (int)($gRow[0] ?? 0);
+                    $scopedCount = $recordCount;
+                    $latestRecordAt = $gRow[1] ?: null;
+                    $totalRecordsAcrossAll += $recordCount;
+                }
+            } catch (Throwable $e) {
+                $recordCount = 0;
+                $scopedCount = 0;
+            }
+            $catalogue[] = [
+                'dataset_key'          => $def['dataset_key'],
+                'target_table'         => $def['target_table'],
+                'primary_key'          => $def['primary_key'],
+                'dataset_type'         => $def['dataset_type'],
+                'display_name'         => $def['display_name'],
+                'category'             => $def['category'],
+                'description'          => $def['description'],
+                'business_key'         => $def['business_key'],
+                'table_exists'         => $tableExists,
+                'total_record_count'   => $recordCount,
+                'scoped_record_count'  => $scopedCount,
+                'latest_record_at'     => $latestRecordAt,
+                'allowed_sort_columns' => $def['allowed_sort_columns'],
+                'filterable_columns'   => $def['filterable_columns']
+            ];
+            continue;
+        }
+
         $tableExists = isset($existingTablesMap[strtolower($tableName)]);
 
         $recordCount = 0;
@@ -949,6 +995,48 @@ function getDatasetSummary(PDO $custPdo, string $datasetKey, array $filters = []
     }
 
     $tableName = $def['target_table'];
+    if ($def['dataset_key'] === '04_COST_CENTER_MASTER') {
+        $globalPdo = getDbConnection();
+        if (!$globalPdo->query("SELECT to_regclass('public.cost_center_master')")->fetchColumn()) {
+            return [
+                'ok'           => true,
+                'dataset_key'  => $def['dataset_key'],
+                'target_table' => $tableName,
+                'table_exists' => false,
+                'record_count' => 0,
+                'metrics'      => [
+                    'status'  => 'TABLE_NOT_INITIALIZED',
+                    'message' => "The shared table 'cost_center_master' does not exist in the Global DB."
+                ]
+            ];
+        }
+        $ccSchema = getCostCenterSchemaInfo($globalPdo);
+        $baseRow = $globalPdo->query("
+            SELECT count(*) AS total_records,
+                   min(created_at) AS earliest_record_at,
+                   max(created_at) AS latest_record_at,
+                   count(DISTINCT {$ccSchema['code_expr']}) AS distinct_cost_centers,
+                   count(CASE WHEN {$ccSchema['active_where']} THEN 1 END) AS active_cost_centers
+            FROM public.cost_center_master
+            WHERE {$ccSchema['scope_where']}
+        ")->fetch(PDO::FETCH_ASSOC) ?: [];
+        $totalRecords = (int)($baseRow['total_records'] ?? 0);
+        return [
+            'ok'                 => true,
+            'dataset_key'        => $def['dataset_key'],
+            'target_table'       => $tableName,
+            'table_exists'       => true,
+            'record_count'       => $totalRecords,
+            'earliest_record_at' => $baseRow['earliest_record_at'] ?? null,
+            'latest_record_at'   => $baseRow['latest_record_at'] ?? null,
+            'metrics'            => [
+                'distinct_cost_centers' => (int)($baseRow['distinct_cost_centers'] ?? 0),
+                'active_cost_centers'   => (int)($baseRow['active_cost_centers'] ?? 0),
+                'scope'                 => 'GLOBAL'
+            ]
+        ];
+    }
+
     if (!checkCustomerTableExists($custPdo, $tableName)) {
         return [
             'ok'           => true,
@@ -1258,6 +1346,61 @@ function getDatasetDetails(PDO $custPdo, string $datasetKey, array $params = [],
     }
 
     $tableName = $def['target_table'];
+    if ($def['dataset_key'] === '04_COST_CENTER_MASTER') {
+        $globalPdo = getDbConnection();
+        $page = max(1, (int)($params['page'] ?? 1));
+        $perPage = min(500, max(1, (int)($params['per_page'] ?? 50)));
+        $sortBy = trim((string)($params['sort_by'] ?? ''));
+        if (!in_array($sortBy, $def['allowed_sort_columns'], true)) {
+            $sortBy = 'cc_code';
+        }
+        $sortDir = strtoupper(trim((string)($params['sort_dir'] ?? 'ASC'))) === 'DESC' ? 'DESC' : 'ASC';
+
+        $ccRes = listCostCenters($globalPdo, [
+            'search'   => $params['search'] ?? '',
+            'status'   => $params['status'] ?? '',
+            'sort_by'  => $sortBy,
+            'sort_dir' => $sortDir,
+            'page'     => $page,
+            'limit'    => $perPage
+        ]);
+        $totalRecords = (int)($ccRes['total_records'] ?? 0);
+        $totalPages = (int)($ccRes['total_pages'] ?? 1);
+        return [
+            'ok'              => true,
+            'dataset'         => [
+                'dataset_key'  => $def['dataset_key'],
+                'target_table' => $tableName,
+                'display_name' => $def['display_name'],
+                'category'     => $def['category'],
+                'dataset_type' => $def['dataset_type'],
+                'primary_key'  => $def['primary_key']
+            ],
+            'pagination'      => [
+                'total_records' => $totalRecords,
+                'page'          => $page,
+                'current_page'  => $page,
+                'per_page'      => $perPage,
+                'total_pages'   => $totalPages,
+                'has_prev'      => ($page > 1),
+                'has_next'      => ($page < $totalPages)
+            ],
+            'sort'            => [
+                'sort_by'  => $sortBy,
+                'sort_dir' => $sortDir
+            ],
+            'columns'         => $def['display_columns'],
+            'numeric_columns' => $def['numeric_columns'],
+            'applied_scope'   => [
+                'company_code'  => 'GLOBAL',
+                'division_code' => null,
+                'location_code' => null,
+                'period_id'     => null
+            ],
+            'data'            => $ccRes['records'] ?? []
+        ];
+    }
+
     if (!checkCustomerTableExists($custPdo, $tableName)) {
         return [
             'ok'           => true,

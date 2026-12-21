@@ -1,17 +1,17 @@
 -- ============================================================================
--- COST360 Migration 010: Customer Database Masters
+-- COST360 Migration 010: Global Classification Masters
 --   1. public.mis_master
 --   2. public.schedule_iii_group_master
 --   3. public.costing_basis_master
 --
--- TARGET: Customer Database ONLY (e.g., cust1, cust2, ...).
--- DO NOT run against the Global Database.
+-- TARGET: Primary Global Database ONLY (cost360-neon-local).
+-- DO NOT run against Customer Databases.
 -- ============================================================================
 
 -- 1. MIS Master
 CREATE TABLE IF NOT EXISTS public.mis_master (
     id                 BIGSERIAL PRIMARY KEY,
-    company_code       VARCHAR(100) NOT NULL,
+    company_code       VARCHAR(100) NOT NULL DEFAULT 'GLOBAL',
     code               VARCHAR(100) NOT NULL,
     name               VARCHAR(255) NOT NULL,
     description        TEXT,
@@ -41,8 +41,8 @@ CREATE TABLE IF NOT EXISTS public.mis_master (
     CONSTRAINT chk_mis_header_posting CHECK (NOT (is_header = TRUE AND is_posting_allowed = TRUE))
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_mis_master_comp_code
-    ON public.mis_master (company_code, UPPER(code))
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mis_master_global_code
+    ON public.mis_master (UPPER(code))
     WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_mis_master_code ON public.mis_master (code);
 CREATE INDEX IF NOT EXISTS idx_mis_master_name ON public.mis_master (name);
@@ -55,7 +55,7 @@ CREATE INDEX IF NOT EXISTS idx_mis_master_comp ON public.mis_master (company_cod
 -- 2. Schedule III Group Master
 CREATE TABLE IF NOT EXISTS public.schedule_iii_group_master (
     id                 BIGSERIAL PRIMARY KEY,
-    company_code       VARCHAR(100) NOT NULL,
+    company_code       VARCHAR(100) NOT NULL DEFAULT 'GLOBAL',
     code               VARCHAR(100) NOT NULL,
     name               VARCHAR(255) NOT NULL,
     description        TEXT,
@@ -85,8 +85,8 @@ CREATE TABLE IF NOT EXISTS public.schedule_iii_group_master (
     CONSTRAINT chk_sch3_no_self_parent CHECK (parent_id IS NULL OR parent_id <> id)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_sch3_master_comp_code
-    ON public.schedule_iii_group_master (company_code, UPPER(code))
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sch3_master_global_code
+    ON public.schedule_iii_group_master (UPPER(code))
     WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_sch3_master_code ON public.schedule_iii_group_master (code);
 CREATE INDEX IF NOT EXISTS idx_sch3_master_name ON public.schedule_iii_group_master (name);
@@ -100,7 +100,7 @@ CREATE INDEX IF NOT EXISTS idx_sch3_master_comp ON public.schedule_iii_group_mas
 -- 3. Costing Basis Master
 CREATE TABLE IF NOT EXISTS public.costing_basis_master (
     id                      BIGSERIAL PRIMARY KEY,
-    company_code            VARCHAR(100) NOT NULL,
+    company_code            VARCHAR(100) NOT NULL DEFAULT 'GLOBAL',
     code                    VARCHAR(100) NOT NULL,
     name                    VARCHAR(255) NOT NULL,
     description             TEXT,
@@ -143,8 +143,8 @@ CREATE TABLE IF NOT EXISTS public.costing_basis_master (
     )
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_cb_master_comp_code
-    ON public.costing_basis_master (company_code, UPPER(code))
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cb_master_global_code
+    ON public.costing_basis_master (UPPER(code))
     WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_cb_master_code ON public.costing_basis_master (code);
 CREATE INDEX IF NOT EXISTS idx_cb_master_name ON public.costing_basis_master (name);

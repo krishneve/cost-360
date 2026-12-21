@@ -2,17 +2,16 @@
 /**
  * COST360 - Phase 1 Classification Masters Service
  *
- * Provides production-ready, tenant-isolated backend services for three
- * independent Customer Database masters:
+ * Provides production-ready centralized Global Database (cost360-neon-local) services for:
  *   1. MIS Master (public.mis_master)
  *   2. Schedule III Group Master (public.schedule_iii_group_master)
  *   3. Costing Basis Master (public.costing_basis_master)
  *
  * Features:
- *   - Strict Customer DB isolation & multi-company scoping (company_code)
+ *   - Centralized Global Master storage consistent with P&L, Cost Center & Nature of Expense
  *   - Unlimited self-referencing parent-child hierarchy with cycle prevention
  *   - Automatic level calculation & transactional descendant level updates
- *   - Soft deletion (deleted_at / deleted_by) with active-child & dependency guards
+ *   - Soft deletion (deleted_at / deleted_by) with active-child & cross-customer TB dependency guards
  *   - Effective dating, version incrementing, and UTC timestamps
  *   - Server-side search, filtering, sorting, and pagination
  *   - Centralized audit logging via logMasterAudit()
@@ -115,33 +114,34 @@ function getClassificationMasterConfig(string $masterKey): array {
 }
 
 /**
- * Ensures the three Phase 1 master tables exist in the given Customer Database.
- * Safe and idempotent; never touches the Global Database.
+ * Ensures the three centralized classification master tables exist in the Primary Global Database
+ * (cost360-neon-local). Never creates them in any customer database.
  */
-function ensureClassificationMastersTablesExist(PDO $custPdo): void {
+function ensureClassificationMastersTablesExist(?PDO $pdoUnusedOrGlobal = null): void {
+    $globalPdo = getDbConnection();
     static $initialized = [];
-    $pdoHash = spl_object_hash($custPdo);
+    $pdoHash = spl_object_hash($globalPdo);
     if (isset($initialized[$pdoHash])) {
         return;
     }
 
-    $cnt = (int)$custPdo->query("
+    $cnt = (int)$globalPdo->query("
         SELECT COUNT(*) FROM information_schema.tables
         WHERE table_schema = 'public'
           AND table_name IN ('mis_master', 'schedule_iii_group_master', 'costing_basis_master')
     ")->fetchColumn();
     if ($cnt < 3) {
-        $custPdo->exec("SELECT pg_advisory_lock(8810123)");
+        $globalPdo->exec("SELECT pg_advisory_lock(8810123)");
         try {
             $migrationPath = __DIR__ . '/../database/migrations/010_mis_schedule3_costing_basis_masters.sql';
             if (file_exists($migrationPath)) {
                 $sql = file_get_contents($migrationPath);
                 if ($sql !== false && trim($sql) !== '') {
-                    $custPdo->exec($sql);
+                    $globalPdo->exec($sql);
                 }
             }
         } finally {
-            $custPdo->exec("SELECT pg_advisory_unlock(8810123)");
+            $globalPdo->exec("SELECT pg_advisory_unlock(8810123)");
         }
     }
     $initialized[$pdoHash] = true;
@@ -193,20 +193,25 @@ function cmParseDate(?string $dateStr): ?string {
  * Returns ['ok' => bool, 'errors' => array, 'clean' => array, 'level' => int].
  */
 function validateClassificationMasterPayload(
-    PDO $custPdo,
+    PDO $globalPdo,
     string $masterKey,
     array $data,
     string $companyCode,
     ?array $existing = null
 ): array {
+    $globalPdo = getDbConnection();
     $cfg = getClassificationMasterConfig($masterKey);
     $table = $cfg['table'];
     $errors = [];
     $isUpdate = ($existing !== null);
     $recordId = $isUpdate ? (int)$existing['id'] : null;
 
+    $companyCode = trim($companyCode);
     if ($companyCode === '') {
-        $errors[] = 'Active company scope is required.';
+        $companyCode = 'GLOBAL';
+    }
+    if ($isUpdate && !empty($existing['company_code'])) {
+        $companyCode = (string)$existing['company_code'];
     }
 
     if ($isUpdate && !cmNormalizeBool($existing['is_editable'] ?? true, true)) {
@@ -239,18 +244,18 @@ function validateClassificationMasterPayload(
         $errors[] = 'Name must not exceed 255 characters.';
     }
 
-    // Duplicate code check within same company_code (case-insensitive, non-deleted)
-    if ($code !== '' && $companyCode !== '') {
-        $dupSql = "SELECT id FROM public.{$table} WHERE company_code = ? AND UPPER(code) = UPPER(?) AND deleted_at IS NULL";
-        $dupParams = [$companyCode, $code];
+    // Global Duplicate Code check across Global DB (case-insensitive, non-deleted)
+    if ($code !== '') {
+        $dupSql = "SELECT id FROM public.{$table} WHERE UPPER(code) = UPPER(?) AND deleted_at IS NULL";
+        $dupParams = [$code];
         if ($isUpdate) {
             $dupSql .= " AND id <> ?";
             $dupParams[] = $recordId;
         }
-        $dupStmt = $custPdo->prepare($dupSql);
+        $dupStmt = $globalPdo->prepare($dupSql);
         $dupStmt->execute($dupParams);
         if ($dupStmt->fetchColumn()) {
-            $errors[] = "Duplicate code '{$code}' already exists for company '{$companyCode}'.";
+            $errors[] = "Duplicate code '{$code}' already exists in global {$cfg['label']}.";
         }
     }
 
@@ -296,7 +301,7 @@ function validateClassificationMasterPayload(
     // Deactivation guard when active children exist
     $cascadeDeactivate = cmNormalizeBool($data['cascade_deactivate'] ?? false, false);
     if ($isUpdate && cmNormalizeBool($existing['is_active'] ?? true, true) && !$isActive && !$cascadeDeactivate) {
-        $actChildStmt = $custPdo->prepare("
+        $actChildStmt = $globalPdo->prepare("
             SELECT COUNT(*) FROM public.{$table}
             WHERE parent_id = ? AND is_active = TRUE AND deleted_at IS NULL
         ");
@@ -325,7 +330,7 @@ function validateClassificationMasterPayload(
         if ($isUpdate && $parentId === $recordId) {
             $errors[] = 'A group cannot be its own parent (self-referencing circular hierarchy).';
         } else {
-            $pStmt = $custPdo->prepare("
+            $pStmt = $globalPdo->prepare("
                 SELECT id, company_code, level, is_active, deleted_at
                 FROM public.{$table}
                 WHERE id = ?
@@ -335,8 +340,6 @@ function validateClassificationMasterPayload(
 
             if (!$parentRow || $parentRow['deleted_at'] !== null) {
                 $errors[] = "Parent group ID {$parentId} does not exist or has been deleted in {$cfg['label']}.";
-            } elseif ($parentRow['company_code'] !== $companyCode) {
-                $errors[] = "Parent group ID {$parentId} belongs to a different company scope.";
             } else {
                 $parentChanged = !$isUpdate || ((int)($existing['parent_id'] ?? 0) !== $parentId);
                 if ($parentChanged && !cmNormalizeBool($parentRow['is_active'], false)) {
@@ -354,7 +357,7 @@ function validateClassificationMasterPayload(
                             break;
                         }
                         $visited[$curr] = true;
-                        $ancStmt = $custPdo->prepare("SELECT parent_id FROM public.{$table} WHERE id = ? AND deleted_at IS NULL");
+                        $ancStmt = $globalPdo->prepare("SELECT parent_id FROM public.{$table} WHERE id = ? AND deleted_at IS NULL");
                         $ancStmt->execute([$curr]);
                         $nextParent = $ancStmt->fetchColumn();
                         $curr = ($nextParent !== false && $nextParent !== null) ? (int)$nextParent : null;
@@ -546,40 +549,41 @@ function formatClassificationRow(array $row): array {
 }
 
 /**
- * Retrieves a single non-deleted record by ID within company scope.
+ * Retrieves a single non-deleted record by ID from Global DB.
  */
-function getClassificationRecord(PDO $custPdo, string $masterKey, int $id, string $companyCode): ?array {
-    ensureClassificationMastersTablesExist($custPdo);
+function getClassificationRecord(PDO $globalPdo, string $masterKey, int $id, string $companyCode = ''): ?array {
+    $globalPdo = getDbConnection();
+    ensureClassificationMastersTablesExist($globalPdo);
     $cfg = getClassificationMasterConfig($masterKey);
     $table = $cfg['table'];
 
-    $stmt = $custPdo->prepare("
+    $stmt = $globalPdo->prepare("
         SELECT m.*,
                (SELECT COUNT(*) FROM public.{$table} c WHERE c.parent_id = m.id AND c.deleted_at IS NULL) AS child_count
         FROM public.{$table} m
-        WHERE m.id = ? AND m.company_code = ? AND m.deleted_at IS NULL
+        WHERE m.id = ? AND m.deleted_at IS NULL
         LIMIT 1
     ");
-    $stmt->execute([$id, $companyCode]);
+    $stmt->execute([$id]);
     $row = $stmt->fetch(PDO::FETCH_ASSOC);
     return $row ? formatClassificationRow($row) : null;
 }
 
 /**
- * Lists records with search, filtering, sorting, and server-side pagination.
+ * Lists shared global classification records with search, filtering, sorting, and server-side pagination.
  */
-function listClassificationRecords(PDO $custPdo, string $masterKey, array $filters = []): array {
-    ensureClassificationMastersTablesExist($custPdo);
+function listClassificationRecords(PDO $globalPdo, string $masterKey, array $filters = []): array {
+    $globalPdo = getDbConnection();
+    ensureClassificationMastersTablesExist($globalPdo);
     $cfg = getClassificationMasterConfig($masterKey);
     $table = $cfg['table'];
 
-    $companyCode = trim((string)($filters['company_code'] ?? ''));
     $where = ['m.deleted_at IS NULL'];
     $params = [];
 
-    if ($companyCode !== '') {
-        $where[] = 'm.company_code = ?';
-        $params[] = $companyCode;
+    if (!empty($filters['company_filter']) && strtoupper((string)$filters['company_filter']) !== 'ALL') {
+        $where[] = "(UPPER(m.company_code) IN ('GLOBAL', 'ALL', '') OR UPPER(m.company_code) = UPPER(?))";
+        $params[] = trim((string)$filters['company_filter']);
     }
 
     if (!empty($filters['search'])) {
@@ -650,7 +654,7 @@ function listClassificationRecords(PDO $custPdo, string $masterKey, array $filte
     $perPage = max(1, min(200, (int)($filters['per_page'] ?? 25)));
     $offset = ($page - 1) * $perPage;
 
-    $cntStmt = $custPdo->prepare("SELECT COUNT(*) FROM public.{$table} m WHERE {$whereSql}");
+    $cntStmt = $globalPdo->prepare("SELECT COUNT(*) FROM public.{$table} m WHERE {$whereSql}");
     $cntStmt->execute($params);
     $total = (int)$cntStmt->fetchColumn();
 
@@ -662,7 +666,7 @@ function listClassificationRecords(PDO $custPdo, string $masterKey, array $filte
         ORDER BY {$sortBy} {$sortDir}, m.id ASC
         LIMIT {$perPage} OFFSET {$offset}
     ";
-    $stmt = $custPdo->prepare($sql);
+    $stmt = $globalPdo->prepare($sql);
     $stmt->execute($params);
     $items = array_map('formatClassificationRow', $stmt->fetchAll(PDO::FETCH_ASSOC));
 
@@ -680,7 +684,8 @@ function listClassificationRecords(PDO $custPdo, string $masterKey, array $filte
 /**
  * Builds nested parent-child tree for the master.
  */
-function getClassificationHierarchy(PDO $custPdo, string $masterKey, array $filters = []): array {
+function getClassificationHierarchy(PDO $globalPdo, string $masterKey, array $filters = []): array {
+    $globalPdo = getDbConnection();
     $filters['page'] = 1;
     $filters['per_page'] = 5000;
     $filters['sort_by'] = $filters['sort_by'] ?? 'display_order';
@@ -688,7 +693,7 @@ function getClassificationHierarchy(PDO $custPdo, string $masterKey, array $filt
 
     // Temporarily fetch all matching rows (without parent_id filter so tree can assemble)
     unset($filters['parent_id']);
-    $res = listClassificationRecords($custPdo, $masterKey, $filters);
+    $res = listClassificationRecords($globalPdo, $masterKey, $filters);
     $rows = $res['items'];
 
     $byId = [];
@@ -712,50 +717,55 @@ function getClassificationHierarchy(PDO $custPdo, string $masterKey, array $filt
 }
 
 /**
- * Retrieves all non-deleted descendants of a group using a recursive CTE.
+ * Retrieves all non-deleted descendants of a global group using a recursive CTE.
  */
-function getClassificationDescendants(PDO $custPdo, string $masterKey, int $parentId, string $companyCode): array {
-    ensureClassificationMastersTablesExist($custPdo);
+function getClassificationDescendants(PDO $globalPdo, string $masterKey, int $parentId, string $companyCode = ''): array {
+    $globalPdo = getDbConnection();
+    ensureClassificationMastersTablesExist($globalPdo);
     $cfg = getClassificationMasterConfig($masterKey);
     $table = $cfg['table'];
 
-    $stmt = $custPdo->prepare("
+    $stmt = $globalPdo->prepare("
         WITH RECURSIVE tree AS (
             SELECT m.* FROM public.{$table} m
-            WHERE m.parent_id = ? AND m.company_code = ? AND m.deleted_at IS NULL
+            WHERE m.parent_id = ? AND m.deleted_at IS NULL
             UNION ALL
             SELECT c.* FROM public.{$table} c
             INNER JOIN tree t ON c.parent_id = t.id
-            WHERE c.company_code = ? AND c.deleted_at IS NULL
+            WHERE c.deleted_at IS NULL
         )
         SELECT * FROM tree ORDER BY level ASC, display_order ASC, id ASC
     ");
-    $stmt->execute([$parentId, $companyCode, $companyCode]);
+    $stmt->execute([$parentId]);
     return array_map('formatClassificationRow', $stmt->fetchAll(PDO::FETCH_ASSOC));
 }
 
 /**
- * Creates or updates a classification master record within a transaction.
+ * Creates or updates a global classification master record within a transaction.
  * Derives created_by / updated_by strictly from authenticated $userContext.
  */
-function saveClassificationRecord(PDO $custPdo, string $masterKey, array $data, array $userContext): array {
-    ensureClassificationMastersTablesExist($custPdo);
+function saveClassificationRecord(PDO $globalPdo, string $masterKey, array $data, array $userContext): array {
+    $globalPdo = getDbConnection();
+    ensureClassificationMastersTablesExist($globalPdo);
     $cfg = getClassificationMasterConfig($masterKey);
     $table = $cfg['table'];
 
     $companyCode = trim((string)($userContext['company_code'] ?? ''));
+    if ($companyCode === '') {
+        $companyCode = 'GLOBAL';
+    }
     $userId = (int)($userContext['user_id'] ?? 0);
     $id = isset($data['id']) && is_numeric($data['id']) && (int)$data['id'] > 0 ? (int)$data['id'] : null;
 
     $existing = null;
     if ($id !== null) {
-        $existing = getClassificationRecord($custPdo, $masterKey, $id, $companyCode);
+        $existing = getClassificationRecord($globalPdo, $masterKey, $id, $companyCode);
         if (!$existing) {
             return ['ok' => false, 'status_code' => 404, 'message' => "{$cfg['label']} record ID {$id} not found."];
         }
     }
 
-    $valRes = validateClassificationMasterPayload($custPdo, $masterKey, $data, $companyCode, $existing);
+    $valRes = validateClassificationMasterPayload($globalPdo, $masterKey, $data, $companyCode, $existing);
     if (!$valRes['ok']) {
         return [
             'ok'          => false,
@@ -768,7 +778,7 @@ function saveClassificationRecord(PDO $custPdo, string $masterKey, array $data, 
     $clean = $valRes['clean'];
     $nowUtc = gmdate('Y-m-d H:i:sP');
 
-    $custPdo->beginTransaction();
+    $globalPdo->beginTransaction();
     try {
         if ($existing === null) {
             // INSERT
@@ -783,17 +793,18 @@ function saveClassificationRecord(PDO $custPdo, string $masterKey, array $data, 
             $colList = implode(', ', $cols);
 
             $sql = "INSERT INTO public.{$table} ({$colList}) VALUES ({$placeholders}) RETURNING id";
-            $stmt = $custPdo->prepare($sql);
+            $stmt = $globalPdo->prepare($sql);
             $stmt->execute(array_map(fn($v) => is_bool($v) ? ($v ? 'true' : 'false') : $v, array_values($clean)));
             $newId = (int)$stmt->fetchColumn();
 
-            $custPdo->commit();
+            $globalPdo->commit();
 
-            $created = getClassificationRecord($custPdo, $masterKey, $newId, $companyCode);
+            $created = getClassificationRecord($globalPdo, $masterKey, $newId, $companyCode);
             logMasterAudit('CREATE', $cfg['entity_type'], $newId, [
-                'company_code' => $companyCode,
+                'company_code' => $clean['company_code'],
                 'code'         => $clean['code'],
                 'name'         => $clean['name'],
+                'scope'        => 'GLOBAL',
             ], null, $created);
 
             return [
@@ -815,15 +826,14 @@ function saveClassificationRecord(PDO $custPdo, string $masterKey, array $data, 
                 $vals[] = is_bool($val) ? ($val ? 'true' : 'false') : $val;
             }
             $vals[] = $id;
-            $vals[] = $companyCode;
 
-            $sql = "UPDATE public.{$table} SET " . implode(', ', $setParts) . " WHERE id = ? AND company_code = ? AND deleted_at IS NULL";
-            $stmt = $custPdo->prepare($sql);
+            $sql = "UPDATE public.{$table} SET " . implode(', ', $setParts) . " WHERE id = ? AND deleted_at IS NULL";
+            $stmt = $globalPdo->prepare($sql);
             $stmt->execute($vals);
 
             // Recalculate descendant levels if parent/level changed
             if ((int)$existing['level'] !== (int)$clean['level']) {
-                $recalcStmt = $custPdo->prepare("
+                $recalcStmt = $globalPdo->prepare("
                     WITH RECURSIVE tree AS (
                         SELECT id, ?::int AS new_level
                         FROM public.{$table}
@@ -844,7 +854,7 @@ function saveClassificationRecord(PDO $custPdo, string $masterKey, array $data, 
 
             // Optional cascade deactivation
             if (!empty($valRes['cascade_deactivate']) && !$clean['is_active']) {
-                $deactStmt = $custPdo->prepare("
+                $deactStmt = $globalPdo->prepare("
                     WITH RECURSIVE tree AS (
                         SELECT id FROM public.{$table} WHERE parent_id = ? AND deleted_at IS NULL
                         UNION ALL
@@ -857,25 +867,43 @@ function saveClassificationRecord(PDO $custPdo, string $masterKey, array $data, 
                 $deactStmt->execute([$id, $nowUtc, $userId > 0 ? $userId : null]);
             }
 
-            $custPdo->commit();
+            $globalPdo->commit();
 
-            $updated = getClassificationRecord($custPdo, $masterKey, $id, $companyCode);
+            $updated = getClassificationRecord($globalPdo, $masterKey, $id, $companyCode);
             logMasterAudit('UPDATE', $cfg['entity_type'], $id, [
-                'company_code' => $companyCode,
+                'company_code' => $updated['company_code'] ?? $companyCode,
                 'code'         => $clean['code'],
                 'version'      => $clean['version'],
+                'scope'        => 'GLOBAL',
             ], $existing, $updated);
 
+            $affected = 0; $warning = null;
+            if (cmNormalizeBool($existing['is_active'], true) && !$clean['is_active']) {
+                $fkCol = [
+                    'mis'           => 'mis_master_id',
+                    'schedule_iii'  => 'schedule_iii_group_id',
+                    'costing_basis' => 'costing_basis_id',
+                ][$masterKey] ?? '';
+                if ($fkCol !== '' && function_exists('countMasterReferencesAcrossCustomers')) {
+                    $affected = countMasterReferencesAcrossCustomers($globalPdo, $fkCol, $id, $userContext);
+                    if ($affected > 0) {
+                        $warning = "Warning: {$cfg['label']} '{$clean['code']}' was deactivated, but {$affected} active Trial Balance mapping(s) still reference it. Review and replace affected assignments in Trial Balance Mapping.";
+                    }
+                }
+            }
+
             return [
-                'ok'          => true,
-                'status_code' => 200,
-                'message'     => "{$cfg['label']} updated successfully.",
-                'data'        => $updated,
+                'ok'                => true,
+                'status_code'       => 200,
+                'affected_mappings' => $affected,
+                'warning'           => $warning,
+                'message'           => $warning ?: "{$cfg['label']} updated successfully.",
+                'data'              => $updated,
             ];
         }
     } catch (Throwable $e) {
-        if ($custPdo->inTransaction()) {
-            $custPdo->rollBack();
+        if ($globalPdo->inTransaction()) {
+            $globalPdo->rollBack();
         }
         return [
             'ok'          => false,
@@ -886,43 +914,35 @@ function saveClassificationRecord(PDO $custPdo, string $masterKey, array $data, 
 }
 
 /**
- * Checks whether any dependent records reference this master ID in the Customer DB.
+ * Checks whether any child groups (Global DB) or active customer mapping records
+ * across registered Customer DBs reference this Global master ID.
  */
-function checkClassificationDependencies(PDO $custPdo, string $masterKey, int $id): array {
+function checkClassificationDependencies(PDO $globalPdo, string $masterKey, int $id, array $userContext = []): array {
+    $globalPdo = getDbConnection();
     $cfg = getClassificationMasterConfig($masterKey);
     $table = $cfg['table'];
 
-    // 1. Active or non-deleted child groups
-    $childStmt = $custPdo->prepare("SELECT COUNT(*) FROM public.{$table} WHERE parent_id = ? AND deleted_at IS NULL");
+    // 1. Active or non-deleted child groups in Global DB
+    $childStmt = $globalPdo->prepare("SELECT COUNT(*) FROM public.{$table} WHERE parent_id = ? AND deleted_at IS NULL");
     $childStmt->execute([$id]);
     $childCount = (int)$childStmt->fetchColumn();
     if ($childCount > 0) {
         return ['blocked' => true, 'reason' => "Cannot delete: {$childCount} child group(s) reference this {$cfg['label']}."];
     }
 
-    // 2. Check known mapping tables if corresponding FK columns exist
+    // 2. Check references across all active Customer Databases (trial_balance_mappings & saved_mappings)
     $fkColCandidates = [
-        'mis'           => ['mis_id', 'mis_master_id'],
-        'schedule_iii'  => ['schedule_iii_id', 'schedule_iii_group_id'],
+        'mis'           => ['mis_master_id', 'mis_id'],
+        'schedule_iii'  => ['schedule_iii_group_id', 'schedule_iii_id'],
         'costing_basis' => ['costing_basis_id'],
     ][$masterKey] ?? [];
 
     if (!empty($fkColCandidates)) {
-        $inList = implode(',', array_map(fn($c) => "'" . $c . "'", $fkColCandidates));
-        $refs = $custPdo->query("
-            SELECT table_name, column_name
-            FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name <> '{$table}' AND column_name IN ({$inList})
-        ")->fetchAll(PDO::FETCH_ASSOC);
-
-        foreach ($refs as $ref) {
-            $tName = $ref['table_name'];
-            $cName = $ref['column_name'];
-            $depStmt = $custPdo->prepare("SELECT COUNT(*) FROM public.{$tName} WHERE {$cName} = ?");
-            $depStmt->execute([$id]);
-            $cnt = (int)$depStmt->fetchColumn();
+        $primaryFk = $fkColCandidates[0];
+        if (function_exists('countMasterReferencesAcrossCustomers')) {
+            $cnt = countMasterReferencesAcrossCustomers($globalPdo, $primaryFk, $id, $userContext, null, true);
             if ($cnt > 0) {
-                return ['blocked' => true, 'reason' => "Cannot delete: {$cnt} dependent record(s) exist in '{$tName}'."];
+                return ['blocked' => true, 'reason' => "Cannot delete: {$cnt} active customer Trial Balance mapping(s) reference this {$cfg['label']}."];
             }
         }
     }
@@ -931,16 +951,17 @@ function checkClassificationDependencies(PDO $custPdo, string $masterKey, int $i
 }
 
 /**
- * Soft-deletes a classification master record (never physically deletes).
+ * Soft-deletes a global classification master record (never physically deletes).
  */
-function softDeleteClassificationRecord(PDO $custPdo, string $masterKey, int $id, array $userContext): array {
-    ensureClassificationMastersTablesExist($custPdo);
+function softDeleteClassificationRecord(PDO $globalPdo, string $masterKey, int $id, array $userContext): array {
+    $globalPdo = getDbConnection();
+    ensureClassificationMastersTablesExist($globalPdo);
     $cfg = getClassificationMasterConfig($masterKey);
     $table = $cfg['table'];
-    $companyCode = trim((string)($userContext['company_code'] ?? ''));
+    $companyCode = trim((string)($userContext['company_code'] ?? 'GLOBAL')) ?: 'GLOBAL';
     $userId = (int)($userContext['user_id'] ?? 0);
 
-    $existing = getClassificationRecord($custPdo, $masterKey, $id, $companyCode);
+    $existing = getClassificationRecord($globalPdo, $masterKey, $id, $companyCode);
     if (!$existing) {
         return ['ok' => false, 'status_code' => 404, 'message' => "{$cfg['label']} record ID {$id} not found."];
     }
@@ -949,16 +970,16 @@ function softDeleteClassificationRecord(PDO $custPdo, string $masterKey, int $id
         return ['ok' => false, 'status_code' => 422, 'message' => "System-defined non-editable {$cfg['label']} cannot be deleted."];
     }
 
-    $dep = checkClassificationDependencies($custPdo, $masterKey, $id);
+    $dep = checkClassificationDependencies($globalPdo, $masterKey, $id, $userContext);
     if ($dep['blocked']) {
         return ['ok' => false, 'status_code' => 422, 'message' => $dep['reason']];
     }
 
     $nowUtc = gmdate('Y-m-d H:i:sP');
-    $stmt = $custPdo->prepare("
+    $stmt = $globalPdo->prepare("
         UPDATE public.{$table}
         SET deleted_at = ?, deleted_by = ?, is_active = FALSE, updated_at = ?, updated_by = ?
-        WHERE id = ? AND company_code = ? AND deleted_at IS NULL
+        WHERE id = ? AND deleted_at IS NULL
     ");
     $stmt->execute([
         $nowUtc,
@@ -966,13 +987,13 @@ function softDeleteClassificationRecord(PDO $custPdo, string $masterKey, int $id
         $nowUtc,
         $userId > 0 ? $userId : null,
         $id,
-        $companyCode,
     ]);
 
     logMasterAudit('DELETE', $cfg['entity_type'], $id, [
-        'company_code' => $companyCode,
+        'company_code' => $existing['company_code'] ?? $companyCode,
         'code'         => $existing['code'],
         'soft_delete'  => true,
+        'scope'        => 'GLOBAL',
     ], $existing, null);
 
     return [

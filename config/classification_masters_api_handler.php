@@ -105,40 +105,34 @@ function handleClassificationMasterApiRequest(string $masterKey): void {
         }
     }
 
-    // 4. Resolve Tenant Context strictly from authenticated session (ignore frontend customer_id/company_code/user_id)
+    // 4. Resolve Global DB Connection & Execution Context (Global Masters reside centrally in cost360-neon-local)
     $execContext = resolveMasterExecutionContext([]);
     $customerId = (int)($execContext['customer_id'] ?? 0);
     $companyCode = trim((string)($execContext['company_code'] ?? ''));
-
-    if ($customerId <= 0) {
-        http_response_code(400);
-        echo json_encode([
-            'success'    => false,
-            'error_code' => 'NO_ACTIVE_CUSTOMER',
-            'message'    => 'No active customer tenant selected in session.',
-        ]);
-        return;
+    if ($companyCode === '') {
+        $companyCode = 'GLOBAL';
+        $execContext['company_code'] = $companyCode;
     }
 
-    if (!userCanAccessCustomerDb($userId, $customerId)) {
+    if (!$isPlatform && $customerId > 0 && !userCanAccessCustomerDb($userId, $customerId)) {
         http_response_code(403);
         echo json_encode([
             'success'    => false,
             'error_code' => 'TENANT_ISOLATION_VIOLATION',
-            'message'    => "Unauthorized access to Customer ID {$customerId} database.",
+            'message'    => "Unauthorized access to Customer ID {$customerId} scope.",
         ]);
         return;
     }
 
     try {
-        $custPdo = getCustomerDbConnection($customerId, $userId);
-        ensureClassificationMastersTablesExist($custPdo);
+        $globalPdo = getDbConnection();
+        ensureClassificationMastersTablesExist($globalPdo);
     } catch (Throwable $e) {
         http_response_code(500);
         echo json_encode([
             'success'    => false,
-            'error_code' => 'CUSTOMER_DB_CONNECTION_FAILED',
-            'message'    => 'Unable to connect to Customer Database.',
+            'error_code' => 'GLOBAL_DB_CONNECTION_FAILED',
+            'message'    => 'Unable to connect to Global Database.',
         ]);
         return;
     }
@@ -172,7 +166,7 @@ function handleClassificationMasterApiRequest(string $masterKey): void {
                     echo json_encode(['success' => false, 'error_code' => 'INVALID_ID', 'message' => 'Valid record id is required.']);
                     return;
                 }
-                $row = getClassificationRecord($custPdo, $masterKey, $id, $companyCode);
+                $row = getClassificationRecord($globalPdo, $masterKey, $id, $companyCode);
                 if (!$row) {
                     http_response_code(404);
                     echo json_encode(['success' => false, 'error_code' => 'NOT_FOUND', 'message' => "{$cfg['label']} record ID {$id} not found."]);
@@ -184,7 +178,7 @@ function handleClassificationMasterApiRequest(string $masterKey): void {
             case 'list':
                 $filters = $requestData;
                 $filters['company_code'] = $companyCode;
-                $res = listClassificationRecords($custPdo, $masterKey, $filters);
+                $res = listClassificationRecords($globalPdo, $masterKey, $filters);
                 echo json_encode([
                     'success'    => true,
                     'message'    => "{$cfg['label']} records retrieved.",
@@ -197,7 +191,7 @@ function handleClassificationMasterApiRequest(string $masterKey): void {
                 $filters = $requestData;
                 $filters['company_code'] = $companyCode;
                 $filters['parent_id'] = null;
-                $res = listClassificationRecords($custPdo, $masterKey, $filters);
+                $res = listClassificationRecords($globalPdo, $masterKey, $filters);
                 echo json_encode([
                     'success'    => true,
                     'message'    => "{$cfg['label']} root groups retrieved.",
@@ -216,7 +210,7 @@ function handleClassificationMasterApiRequest(string $masterKey): void {
                 $filters = $requestData;
                 $filters['company_code'] = $companyCode;
                 $filters['parent_id'] = $pid;
-                $res = listClassificationRecords($custPdo, $masterKey, $filters);
+                $res = listClassificationRecords($globalPdo, $masterKey, $filters);
                 echo json_encode([
                     'success'    => true,
                     'message'    => "{$cfg['label']} child groups retrieved.",
@@ -232,7 +226,7 @@ function handleClassificationMasterApiRequest(string $masterKey): void {
                     echo json_encode(['success' => false, 'error_code' => 'INVALID_ID', 'message' => 'Valid group id is required.']);
                     return;
                 }
-                $desc = getClassificationDescendants($custPdo, $masterKey, $pid, $companyCode);
+                $desc = getClassificationDescendants($globalPdo, $masterKey, $pid, $companyCode);
                 echo json_encode([
                     'success' => true,
                     'message' => "{$cfg['label']} descendants retrieved.",
@@ -244,7 +238,7 @@ function handleClassificationMasterApiRequest(string $masterKey): void {
             case 'hierarchy':
                 $filters = $requestData;
                 $filters['company_code'] = $companyCode;
-                $tree = getClassificationHierarchy($custPdo, $masterKey, $filters);
+                $tree = getClassificationHierarchy($globalPdo, $masterKey, $filters);
                 echo json_encode([
                     'success' => true,
                     'message' => "{$cfg['label']} hierarchy retrieved.",
@@ -256,7 +250,7 @@ function handleClassificationMasterApiRequest(string $masterKey): void {
                 $filters = $requestData;
                 $filters['company_code'] = $companyCode;
                 $filters['is_active'] = true;
-                $res = listClassificationRecords($custPdo, $masterKey, $filters);
+                $res = listClassificationRecords($globalPdo, $masterKey, $filters);
                 echo json_encode([
                     'success'    => true,
                     'message'    => "Active {$cfg['label']} records retrieved.",
@@ -267,7 +261,7 @@ function handleClassificationMasterApiRequest(string $masterKey): void {
 
             case 'create':
                 unset($sanitizedPayload['id']);
-                $res = saveClassificationRecord($custPdo, $masterKey, $sanitizedPayload, $execContext);
+                $res = saveClassificationRecord($globalPdo, $masterKey, $sanitizedPayload, $execContext);
                 http_response_code($res['status_code'] ?? ($res['ok'] ? 201 : 422));
                 echo json_encode([
                     'success' => $res['ok'],
@@ -285,13 +279,15 @@ function handleClassificationMasterApiRequest(string $masterKey): void {
                     return;
                 }
                 $sanitizedPayload['id'] = $id;
-                $res = saveClassificationRecord($custPdo, $masterKey, $sanitizedPayload, $execContext);
+                $res = saveClassificationRecord($globalPdo, $masterKey, $sanitizedPayload, $execContext);
                 http_response_code($res['status_code'] ?? ($res['ok'] ? 200 : 422));
                 echo json_encode([
-                    'success' => $res['ok'],
-                    'message' => $res['message'],
-                    'data'    => $res['data'] ?? null,
-                    'errors'  => $res['errors'] ?? null,
+                    'success'           => $res['ok'],
+                    'message'           => $res['message'],
+                    'affected_mappings' => $res['affected_mappings'] ?? 0,
+                    'warning'           => $res['warning'] ?? null,
+                    'data'              => $res['data'] ?? null,
+                    'errors'            => $res['errors'] ?? null,
                 ]);
                 return;
 
@@ -302,7 +298,7 @@ function handleClassificationMasterApiRequest(string $masterKey): void {
                     echo json_encode(['success' => false, 'error_code' => 'INVALID_ID', 'message' => 'Valid record id is required for delete.']);
                     return;
                 }
-                $res = softDeleteClassificationRecord($custPdo, $masterKey, $id, $execContext);
+                $res = softDeleteClassificationRecord($globalPdo, $masterKey, $id, $execContext);
                 http_response_code($res['status_code'] ?? ($res['ok'] ? 200 : 422));
                 echo json_encode([
                     'success' => $res['ok'],

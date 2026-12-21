@@ -3413,18 +3413,17 @@ function validateDatasetRelationships(array $rows, string $targetTable, ?PDO $cu
 
             }
 
-            if ($custPdo->query("SELECT to_regclass('public.cost_center_master')")->fetchColumn()) {
-
-                $q = $custPdo->prepare("SELECT cc_code FROM public.cost_center_master WHERE company_code = ?");
-
-                $q->execute([$companyCode]);
-
-                while ($r = $q->fetch(PDO::FETCH_ASSOC)) {
-
-                    $existingCostCenters[strtoupper(trim($r['cc_code']))] = true;
-
+            // Shared global Cost Center Master lives centrally in cost360-neon-local (plant_id IS NULL)
+            try {
+                $globalCcPdo = getDbConnection();
+                if ($globalCcPdo->query("SELECT to_regclass('public.cost_center_master')")->fetchColumn()) {
+                    $q = $globalCcPdo->query("SELECT cost_center_code AS cc_code FROM public.cost_center_master WHERE plant_id IS NULL");
+                    while ($r = $q->fetch(PDO::FETCH_ASSOC)) {
+                        $existingCostCenters[strtoupper(trim((string)$r['cc_code']))] = true;
+                    }
                 }
-
+            } catch (Throwable $ccErr) {
+                error_log("Global cost_center_master check skipped: " . $ccErr->getMessage());
             }
 
             if ($custPdo->query("SELECT to_regclass('public.party_master')")->fetchColumn()) {
@@ -5501,51 +5500,9 @@ function getPredefinedTableSchema(string $tableName): ?string {
 
         case 'cost_centers':
 
-            return "
+            // Centralized in Primary Global Database (cost360-neon-local) - never create in Customer DB
 
-                CREATE TABLE IF NOT EXISTS public.cost_center_master (
-
-                    id                           BIGSERIAL PRIMARY KEY,
-
-                    customer_code                VARCHAR(100),
-
-                    company_code                 VARCHAR(100),
-
-                    division_code                VARCHAR(100),
-
-                    location_code                VARCHAR(100),
-
-                    cc_code                      VARCHAR(100) NOT NULL,
-
-                    cc_name                      VARCHAR(255),
-
-                    cc_type                      VARCHAR(100),
-
-                    is_production                INT DEFAULT 1,
-
-                    shift_capacity_hrs_per_month NUMERIC(15,4) DEFAULT 0,
-
-                    department                   VARCHAR(100),
-
-                    cost_center_code             VARCHAR(100),
-
-                    cost_center_name             VARCHAR(255),
-
-                    status                       VARCHAR(50) DEFAULT 'Active',
-
-                    created_at                   TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-
-                    created_by                   BIGINT,
-
-                    modified_at                  TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-
-                    modified_by                  BIGINT
-
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_cc_master_code ON public.cost_center_master(cc_code);
-
-            ";
+            return null;
 
 
 
@@ -5997,97 +5954,13 @@ function getPredefinedTableSchema(string $tableName): ?string {
 
         case 'pl_groups':
 
-            return "
-
-                CREATE TABLE IF NOT EXISTS public.pl_group_master (
-
-                    id            BIGSERIAL PRIMARY KEY,
-
-                    customer_code VARCHAR(100),
-
-                    company_code  VARCHAR(100) NOT NULL,
-
-                    division_code VARCHAR(100),
-
-                    location_code VARCHAR(100),
-
-                    pl_group_code VARCHAR(100) NOT NULL,
-
-                    pl_group_name VARCHAR(255) NOT NULL,
-
-                    description   TEXT,
-
-                    display_order INT DEFAULT 0,
-
-                    status        VARCHAR(50) NOT NULL DEFAULT 'Active' CHECK (status IN ('Active', 'Inactive')),
-
-                    created_at    TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-                    created_by    BIGINT,
-
-                    updated_at    TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-                    updated_by    BIGINT
-
-                );
-
-                CREATE UNIQUE INDEX IF NOT EXISTS uq_pl_group_comp_code ON public.pl_group_master(company_code, pl_group_code);
-
-                CREATE INDEX IF NOT EXISTS idx_pl_group_comp ON public.pl_group_master(company_code);
-
-                CREATE INDEX IF NOT EXISTS idx_pl_group_status ON public.pl_group_master(status);
-
-            ";
-
-
-
         case 'nature_of_expense_master':
 
         case 'nature_of_expenses':
 
-            return "
+            // Centralized in Primary Global Database (cost360-neon-local) - never create in Customer DB
 
-                CREATE TABLE IF NOT EXISTS public.nature_of_expense_master (
-
-                    id                BIGSERIAL PRIMARY KEY,
-
-                    customer_code     VARCHAR(100),
-
-                    company_code      VARCHAR(100) NOT NULL,
-
-                    division_code     VARCHAR(100),
-
-                    location_code     VARCHAR(100),
-
-                    expense_code      VARCHAR(100) NOT NULL,
-
-                    nature_of_expense VARCHAR(255) NOT NULL,
-
-                    expense_category  VARCHAR(100),
-
-                    description       TEXT,
-
-                    display_order     INT DEFAULT 0,
-
-                    status            VARCHAR(50) NOT NULL DEFAULT 'Active' CHECK (status IN ('Active', 'Inactive')),
-
-                    created_at        TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-                    created_by        BIGINT,
-
-                    updated_at        TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-                    updated_by        BIGINT
-
-                );
-
-                CREATE UNIQUE INDEX IF NOT EXISTS uq_noe_comp_code ON public.nature_of_expense_master(company_code, expense_code);
-
-                CREATE INDEX IF NOT EXISTS idx_noe_comp ON public.nature_of_expense_master(company_code);
-
-                CREATE INDEX IF NOT EXISTS idx_noe_status ON public.nature_of_expense_master(status);
-
-            ";
+            return null;
 
 
 
@@ -6115,11 +5988,11 @@ function getPredefinedTableSchema(string $tableName): ?string {
 
                     acc_code              VARCHAR(100) NOT NULL,
 
-                    pl_group_id           BIGINT REFERENCES public.pl_group_master(id) ON DELETE RESTRICT,
+                    pl_group_id           BIGINT,
 
-                    cost_center_id        BIGINT REFERENCES public.cost_center_master(id) ON DELETE RESTRICT,
+                    cost_center_id        BIGINT,
 
-                    expense_id            BIGINT REFERENCES public.nature_of_expense_master(id) ON DELETE RESTRICT,
+                    expense_id            BIGINT,
 
                     allocation_ratio      NUMERIC(14,10) NOT NULL DEFAULT 1.0000000000,
 
@@ -6184,6 +6057,14 @@ function ensureTargetTableExistsInCustomerDb(PDO $custPdo, string $tableName): b
     if (empty($clean)) {
 
         return false;
+
+    }
+
+    // Three shared master tables live centrally in Primary Global DB (cost360-neon-local), never in Customer DBs
+
+    if (in_array($clean, ['pl_group_master', 'pl_groups', 'cost_center_master', 'cost_centers', 'nature_of_expense_master', 'nature_of_expenses'], true)) {
+
+        return true;
 
     }
 
@@ -6362,21 +6243,7 @@ function ensureTargetTableExistsInCustomerDb(PDO $custPdo, string $tableName): b
 
         } elseif ($clean === 'cost_center_master' || $clean === 'cost_centers') {
 
-            $colsToAdd = [
-
-                'cc_code VARCHAR(100)', 'cc_name VARCHAR(255)', 'cc_type VARCHAR(100)',
-
-                'is_production INT DEFAULT 1', 'shift_capacity_hrs_per_month NUMERIC(15,4) DEFAULT 0',
-
-                'cost_center_code VARCHAR(100)', 'cost_center_name VARCHAR(255)', 'department VARCHAR(100)'
-
-            ];
-
-            foreach ($colsToAdd as $cDef) {
-
-                try { $custPdo->exec("ALTER TABLE public.cost_center_master ADD COLUMN IF NOT EXISTS {$cDef}"); } catch (Throwable $e) {}
-
-            }
+            // Shared cost_center_master resides in Global DB and is never modified in Customer DBs
 
         } elseif ($clean === 'standard_cost') {
 
@@ -6499,6 +6366,12 @@ function ensureTargetTableExistsInCustomerDb(PDO $custPdo, string $tableName): b
         }
 
 
+
+        if (function_exists('ensureCustomerObjectPrivileges')) {
+
+            ensureCustomerObjectPrivileges($custPdo, $clean);
+
+        }
 
         return true;
 
@@ -9866,11 +9739,19 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
 
 
-        // Ensure table and all columns exist in Customer DB
+        // Ensure table and all columns exist in target DB (global DB for shared masters, customer DB otherwise)
 
-        ensureTargetTableExistsInCustomerDb($custPdo, $targetTable);
+        $isGlobalSharedMaster = in_array(strtolower($targetTable), ['cost_center_master', 'pl_group_master', 'nature_of_expense_master'], true);
 
-        $dbCols = getTargetTableColumns($targetTable, $custPdo);
+        $targetPdo = $isGlobalSharedMaster ? getDbConnection() : $custPdo;
+
+        if (!$isGlobalSharedMaster) {
+
+            ensureTargetTableExistsInCustomerDb($custPdo, $targetTable);
+
+        }
+
+        $dbCols = getTargetTableColumns($targetTable, $targetPdo);
 
         $dbColNames = array_column($dbCols, 'column_name');
 
@@ -9966,9 +9847,9 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
 
 
-        // Atomic transaction on customer database for this sheet
+        // Atomic transaction on target database for this sheet
 
-        $custPdo->beginTransaction();
+        $targetPdo->beginTransaction();
 
 
 
@@ -10381,11 +10262,65 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
                 $spName = "sp_r_" . $rowNum;
 
-                $custPdo->exec("SAVEPOINT {$spName}");
+                $targetPdo->exec("SAVEPOINT {$spName}");
 
 
 
                 try {
+
+                    if ($isGlobalSharedMaster && $targetTable === 'cost_center_master') {
+
+                        // Align logical Cost Center fields with shared Global DB schema
+
+                        if (isset($mappedData['cc_code']) && !in_array('cc_code', $dbColNames, true) && in_array('cost_center_code', $dbColNames, true)) {
+
+                            $mappedData['cost_center_code'] = $mappedData['cc_code'];
+
+                        }
+
+                        if (isset($mappedData['cc_name']) && !in_array('cc_name', $dbColNames, true) && in_array('cost_center_name', $dbColNames, true)) {
+
+                            $mappedData['cost_center_name'] = $mappedData['cc_name'];
+
+                        }
+
+                        if (isset($mappedData['status']) && !in_array('status', $dbColNames, true) && in_array('is_active', $dbColNames, true)) {
+
+                            $mappedData['is_active'] = strcasecmp((string)$mappedData['status'], 'Inactive') === 0 ? 'false' : 'true';
+
+                        }
+
+                        if (in_array('plant_id', $dbColNames, true) && !array_key_exists('plant_id', $mappedData)) {
+
+                            $mappedData['plant_id'] = null;
+
+                        }
+
+                        if (in_array('cost_basis_code', $dbColNames, true) && !isset($mappedData['cost_basis_code'])) {
+
+                            $mappedData['cost_basis_code'] = $mappedData['cost_center_code'] ?? $mappedData['cc_code'] ?? null;
+
+                        }
+
+                        foreach ($whereClauses as $idxW => $wc) {
+
+                            if ($wc === 'cc_code = ?' && !in_array('cc_code', $dbColNames, true) && in_array('cost_center_code', $dbColNames, true)) {
+
+                                $whereClauses[$idxW] = 'cost_center_code = ?';
+
+                            }
+
+                        }
+
+                        if (in_array('plant_id', $dbColNames, true)) {
+
+                            $whereClauses[] = "plant_id IS NULL";
+
+                        }
+
+                        $mappedData = array_intersect_key($mappedData, array_flip($dbColNames));
+
+                    }
 
                     $existingRow = null;
 
@@ -10395,7 +10330,7 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
                         $checkSql = "SELECT * FROM public.{$targetTable} WHERE {$whereSql} LIMIT 1";
 
-                        $chkStmt = $custPdo->prepare($checkSql);
+                        $chkStmt = $targetPdo->prepare($checkSql);
 
                         $chkStmt->execute($whereParams);
 
@@ -10467,9 +10402,9 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
                             // CHANGED: Update existing record, preserve created_at & created_by, update modified_at & modified_by
 
-                            $mappedData['modified_at'] = $nowTimestamp;
+                            if (in_array('modified_at', $dbColNames, true)) $mappedData['modified_at'] = $nowTimestamp;
 
-                            $mappedData['modified_by'] = $userId;
+                            if (in_array('modified_by', $dbColNames, true)) $mappedData['modified_by'] = $userId;
 
                             unset($mappedData['created_at'], $mappedData['created_by']);
 
@@ -10497,7 +10432,7 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
                             $updateSql = "UPDATE public.{$targetTable} SET " . implode(', ', $setClauses) . " WHERE {$pkCol} = ?";
 
-                            $updStmt = $custPdo->prepare($updateSql);
+                            $updStmt = $targetPdo->prepare($updateSql);
 
                             $updStmt->execute($setValues);
 
@@ -10509,13 +10444,13 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
                         // INSERT: Brand new record, populate creation & modification audit fields
 
-                        $mappedData['created_at']  = $nowTimestamp;
+                        if (in_array('created_at', $dbColNames, true)) $mappedData['created_at'] = $nowTimestamp;
 
-                        $mappedData['created_by']  = $userId;
+                        if (in_array('created_by', $dbColNames, true)) $mappedData['created_by'] = $userId;
 
-                        $mappedData['modified_at'] = $nowTimestamp;
+                        if (in_array('modified_at', $dbColNames, true)) $mappedData['modified_at'] = $nowTimestamp;
 
-                        $mappedData['modified_by'] = $userId;
+                        if (in_array('modified_by', $dbColNames, true)) $mappedData['modified_by'] = $userId;
 
 
 
@@ -10531,7 +10466,7 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
                         $insertSql = "INSERT INTO public.{$targetTable} ({$colList}) VALUES ({$placeholders})";
 
-                        $insStmt = $custPdo->prepare($insertSql);
+                        $insStmt = $targetPdo->prepare($insertSql);
 
                         $insStmt->execute($insertValues);
 
@@ -10541,13 +10476,13 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
 
 
-                    $custPdo->exec("RELEASE SAVEPOINT {$spName}");
+                    $targetPdo->exec("RELEASE SAVEPOINT {$spName}");
 
                 } catch (Throwable $rowErr) {
 
                     try {
 
-                        $custPdo->exec("ROLLBACK TO SAVEPOINT {$spName}");
+                        $targetPdo->exec("ROLLBACK TO SAVEPOINT {$spName}");
 
                     } catch (Throwable $rbErr) {}
 
@@ -10569,11 +10504,11 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
 
 
-            $custPdo->commit();
+            $targetPdo->commit();
 
         } catch (Throwable $txErr) {
 
-            $custPdo->rollBack();
+            $targetPdo->rollBack();
 
             error_log("Transaction error during import: " . $txErr->getMessage());
 
