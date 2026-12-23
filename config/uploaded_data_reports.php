@@ -184,22 +184,21 @@ function getReportableDatasetsCatalogueRegistry(): array {
             'dataset_type'         => 'TRANSACTION',
             'display_name'         => 'Manufacturing Routing',
             'category'             => 'Standard Rates & Engineering',
-            'description'          => 'Operational sequences, cost center and machine assignments, standard machine/labor hours, and conversion rates.',
-            'business_key'         => ['product_code', 'cc_code', 'machine_code'],
+            'description'          => 'Operational sequences, item routing details, operation names, and operation times.',
+            'business_key'         => ['product_code', 'item_no', 'op_no'],
             'primary_date_column'  => null,
             'allowed_sort_columns' => [
-                'id', 'product_code', 'item_code', 'cc_code', 'machine_code', 'std_machine_hrs', 'std_labour_hrs',
-                'std_machine_hr_rate', 'std_labour_rate', 'std_conversion_cost', 'operation_seq', 'created_at', 'modified_at'
+                'id', 'product_code', 'item_no', 'item_code', 'item_desc', 'op_no', 'op_name',
+                'op_time', 'plant_name', 'created_at', 'modified_at'
             ],
             'filterable_columns'   => [
-                'product_code', 'item_code', 'cc_code', 'machine_code', 'company_code', 'division_code', 'location_code', 'period_id', 'period_code', 'status'
+                'product_code', 'item_no', 'item_code', 'plant_name', 'company_code', 'division_code', 'location_code'
             ],
-            'searchable_columns'   => ['product_code', 'item_code', 'cc_code', 'machine_code'],
-            'numeric_columns'      => ['std_machine_hrs', 'std_labour_hrs', 'std_machine_hr_rate', 'std_labour_rate', 'std_conversion_cost'],
+            'searchable_columns'   => ['product_code', 'item_no', 'item_code', 'item_desc', 'op_name', 'plant_name'],
+            'numeric_columns'      => ['op_time'],
             'display_columns'      => [
-                'id', 'product_code', 'item_code', 'cc_code', 'machine_code', 'std_machine_hrs', 'std_labour_hrs',
-                'std_machine_hr_rate', 'std_labour_rate', 'std_conversion_cost', 'operation_seq',
-                'company_code', 'period_code', 'status', 'created_at'
+                'id', 'product_code', 'item_no', 'item_code', 'item_desc', 'op_no', 'op_name',
+                'op_time', 'plant_name', 'company_code', 'division_code', 'location_code', 'created_at'
             ]
         ],
         '06_MATERIAL_TRANSACTION' => [
@@ -592,9 +591,9 @@ function buildReportingWhereClause(array $def, array $filters, array $context): 
         }
     }
 
-    // 4. Period Scope
+    // 4. Period Scope (only for datasets that track period_id)
     $periodId = !empty($filters['period_id']) ? (int)$filters['period_id'] : (!empty($context['period_id']) ? (int)$context['period_id'] : null);
-    if ($periodId !== null) {
+    if ($periodId !== null && in_array('period_id', $def['filterable_columns'] ?? [], true)) {
         $whereParts[] = "period_id = :p{$paramIdx}";
         $queryParams[":p{$paramIdx}"] = $periodId;
         $paramIdx++;
@@ -783,7 +782,7 @@ function getReportableDatasetsCatalogue(PDO $custPdo, array $context = []): arra
                         $params[':location_code'] = $locationCode;
                     }
                 }
-                if ($periodId !== null) {
+                if ($periodId !== null && in_array('period_id', $def['filterable_columns'] ?? [], true)) {
                     $whereClauses[] = "period_id = :period_id";
                     $params[':period_id'] = $periodId;
                 }
@@ -1192,11 +1191,9 @@ function getDatasetSummary(PDO $custPdo, string $datasetKey, array $filters = []
             $rtStmt = $custPdo->prepare("
                 SELECT 
                     count(DISTINCT product_code) AS distinct_products,
-                    count(DISTINCT cc_code) AS distinct_cost_centers,
-                    count(DISTINCT machine_code) AS distinct_machines,
-                    coalesce(round(sum(std_machine_hrs), 4), 0) AS total_std_machine_hrs,
-                    coalesce(round(sum(std_labour_hrs), 4), 0) AS total_std_labour_hrs,
-                    coalesce(round(sum(std_conversion_cost), 4), 0) AS total_std_conversion_cost
+                    count(DISTINCT item_no) AS distinct_items,
+                    count(DISTINCT plant_name) AS distinct_plants,
+                    coalesce(round(sum(op_time), 4), 0) AS total_op_time
                 FROM public.routing
                 {$whereSql}
             ");
