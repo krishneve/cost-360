@@ -65,6 +65,13 @@
       this.isBulkSubmitting = false;
       this.isApplyingAutoMap = false;
       this.lastMastersSyncAt = 0;
+      this.inlineEdits = new Map();
+      this.costingAllocApiUrl = this.baseUrl + 'api/costing_allocation_api.php';
+      this.dynamicCcColumns = [];
+      this.savedCostingByTb = new Map();
+      this.pendingCostingSplits = new Map();
+      this.activeCostingSplitTbId = null;
+      this.activeCostingSplitRows = [];
 
       // DOM
       this.tableBody = document.getElementById('tbTableBody');
@@ -220,6 +227,7 @@
           pl_group_code: rec.pl_group_code ?? primary.pl_group_code ?? '',
           pl_group_name: rec.pl_group_name ?? primary.pl_group_name ?? '',
           nature_of_expense_id: rec.nature_of_expense_id ?? primary.expense_id ?? null,
+          expense_id: rec.expense_id ?? rec.nature_of_expense_id ?? primary.expense_id ?? null,
           expense_code: rec.expense_code ?? primary.expense_code ?? '',
           nature_of_expense: rec.nature_of_expense ?? primary.nature_of_expense ?? '',
           expense_category: rec.expense_category ?? primary.expense_category ?? '',
@@ -333,6 +341,7 @@
         this.populatePlantDropdown();
         this.renderPlantTabs();
         this.renderConsoBanner();
+        await this.loadDynamicCostingColumns();
         this.renderDesk();
         this.updateMetrics();
       } catch (err) {
@@ -620,12 +629,13 @@
       const endIndex = Math.min(startIndex + this.perPage, total);
       const pageAccounts = filtered.slice(startIndex, endIndex);
 
+      const effDynCols = this.renderDynamicCcHeaders();
       this.tableBody.innerHTML = '';
 
       if (pageAccounts.length === 0) {
         this.tableBody.innerHTML = `
           <tr>
-            <td colspan="16" style="text-align: center; padding: 3rem 1rem; color: #94A3B8;">
+            <td colspan="${16 + effDynCols.length}" style="text-align: center; padding: 3rem 1rem; color: #94A3B8;">
               <div style="font-size: 1rem; font-weight: 700; color: #475569;">No Trial Balance accounts found</div>
               <div style="font-size: 0.8rem; margin-top: 0.35rem;">Adjust Plant/Period/Status filters or verify Trial Balance import in Upload Centre.</div>
             </td>
@@ -735,21 +745,83 @@
             cbHtml = this.renderDimStatusPill(cs.costing_basis || 'Unmapped');
           }
 
+          const plId = (this.inlineEdits.get(tbId)?.pl_group_id !== undefined) ? this.inlineEdits.get(tbId).pl_group_id : (acc.pl_group_id || '');
+          const expId = (this.inlineEdits.get(tbId)?.expense_id !== undefined) ? this.inlineEdits.get(tbId).expense_id : (acc.expense_id || acc.nature_of_expense_id || '');
+          const ccId = (this.inlineEdits.get(tbId)?.cost_center_id !== undefined) ? this.inlineEdits.get(tbId).cost_center_id : ((ccAllocs[0]?.cost_center_id) || '');
+          const misId = (this.inlineEdits.get(tbId)?.mis_master_id !== undefined) ? this.inlineEdits.get(tbId).mis_master_id : (acc.mis_master_id || '');
+          const sch3Id = (this.inlineEdits.get(tbId)?.schedule_iii_group_id !== undefined) ? this.inlineEdits.get(tbId).schedule_iii_group_id : (acc.schedule_iii_group_id || '');
+          const cbId = (this.inlineEdits.get(tbId)?.costing_basis_id !== undefined) ? this.inlineEdits.get(tbId).costing_basis_id : (acc.costing_basis_id || '');
+          const isDirtyRow = this.inlineEdits.has(tbId);
+          if (isDirtyRow) tr.classList.add('row-dirty');
+          tr.setAttribute('data-tb-id', String(tbId));
+
+          const plCellHtml = !isMappable
+            ? `<span style="color:#64748B; font-size:0.73rem; font-style:italic;">Header / Read-Only</span>`
+            : this.buildInlineSelect(tbId, 'pl_group_id', plId, this.masterOptions.pl_groups || [], '-- P&L Group --', 'id', 'pl_group_code', 'pl_group_name', !this.permissions.canEdit);
+
+          const natureCellHtml = !isMappable
+            ? `<span style="color:#64748B; font-size:0.73rem; font-style:italic;">Header / Read-Only</span>`
+            : this.buildInlineSelect(tbId, 'expense_id', expId, this.masterOptions.nature_of_expenses || [], '-- Nature --', 'id', 'expense_code', 'nature_of_expense', !this.permissions.canEdit);
+
+          let ccCellHtml = '';
+          if (!isMappable) {
+            ccCellHtml = `<span style="color:#64748B; font-size:0.73rem; font-style:italic;">Header / Read-Only</span>`;
+          } else if (ccAllocs.length > 1 && !isDirtyRow) {
+            ccCellHtml = `<div style="display:flex; flex-direction:column; gap:2px;">
+              <div>${splitHtml}</div>
+              ${this.permissions.canEdit ? `<button type="button" class="c360-btn-secondary" style="height:22px; padding:0 0.4rem; font-size:0.7rem;" onclick="tbDesk.openMapModal(${tbId})">Edit Split (${ccAllocs.length})</button>` : ''}
+            </div>`;
+          } else {
+            ccCellHtml = `<div style="display:flex; align-items:center; gap:3px;">
+              ${this.buildInlineSelect(tbId, 'cost_center_id', ccId, this.masterOptions.cost_centers || [], '-- Cost Centre --', 'id', 'cc_code', 'cc_name', !this.permissions.canEdit)}
+              ${this.permissions.canEdit ? `<button type="button" class="c360-btn-secondary" style="height:26px; padding:0 0.38rem; font-size:0.68rem; flex-shrink:0; border-color:#A7F3D0; color:#047857;" title="Configure Entry Cost Centre Allocation Split" onclick="tbDesk.openCostingSplitModal(${tbId})">Split</button>` : ''}
+            </div>`;
+          }
+
+          const misOpts = (this.masterOptions.mis_groups || []).filter(m => !m.is_header && m.is_posting_allowed !== false);
+          const misCellHtml = !isMappable
+            ? `<span style="color:#64748B; font-size:0.72rem; font-style:italic;">Header / Read-Only</span>`
+            : this.buildInlineSelect(tbId, 'mis_master_id', misId, misOpts, '-- MIS Group --', 'id', 'code', 'name', !this.permissions.canEdit);
+
+          const sch3Opts = (this.masterOptions.schedule_iii_groups || []).filter(s => !s.is_header && s.is_posting_allowed !== false);
+          const sch3CellHtml = !isMappable
+            ? `<span style="color:#64748B; font-size:0.72rem; font-style:italic;">Header / Read-Only</span>`
+            : this.buildInlineSelect(tbId, 'schedule_iii_group_id', sch3Id, sch3Opts, '-- Schedule III --', 'id', 'code', 'name', !this.permissions.canEdit);
+
+          const cbCellHtml = !isMappable
+            ? `<span style="color:#64748B; font-size:0.72rem; font-style:italic;">Header / Read-Only</span>`
+            : this.buildInlineSelect(tbId, 'costing_basis_id', cbId, this.masterOptions.costing_basis || [], '-- Costing Basis --', 'id', 'code', 'name', !this.permissions.canEdit);
+
           const sixBadgeCls = acc.six_master_status === 'Fully Classified'
             ? 'c360-badge-green'
             : (acc.six_master_status === 'Pending Review' ? 'c360-badge-cyan' : 'c360-badge-amber');
+
+          const dynCcCellsHtml = effDynCols.map(dc => {
+            const allocRec = this.pendingCostingSplits.get(tbId) || this.savedCostingByTb.get(tbId);
+            const sp = allocRec && Array.isArray(allocRec.splits)
+              ? allocRec.splits.find(s => Number(s.cost_centre_id) === Number(dc.cost_centre_id))
+              : null;
+            if (!sp) {
+              return `<td style="text-align:right; font-family:monospace; font-size:0.76rem; color:#94A3B8;">₹0.00</td>`;
+            }
+            const pctStr = Number(sp.allocation_percentage || 0).toFixed(2).replace(/\.00$/, '');
+            return `<td style="text-align:right; font-family:monospace;" title="${this.esc(dc.cc_name)}: ${pctStr}%">
+              <div style="font-weight:700; color:#065F46; font-size:0.78rem;">₹${this.formatINR(sp.allocated_amount)}</div>
+              <div style="font-size:0.66rem; color:#059669;">${pctStr}%</div>
+            </td>`;
+          }).join('');
 
           tr.innerHTML = `
             <td style="text-align:center;">
               ${isMappable ? `<input type="checkbox" ${isChecked ? 'checked' : ''} onchange="tbDesk.toggleRowSelection(${tbId}, this.checked)">` : ''}
             </td>
-            <td style="font-family: monospace; font-weight: 700; color: #0F172A;">
+            <td class="c360-sticky-col-1" style="font-family: monospace; font-weight: 700; color: #0F172A;">
               <div>${this.esc(acc.acc_code)}</div>
               <span class="c360-badge ${acc.is_conso ? 'c360-badge-purple' : 'c360-badge-cyan'}" style="font-size:0.65rem; padding:0.06rem 0.35rem; margin-top:2px;">
                 ${this.esc(acc.plant_code)}
               </span>
             </td>
-            <td>
+            <td class="c360-sticky-col-2">
               <div style="font-weight: 600; color: #0F172A; font-size: 0.81rem;">${this.esc(acc.description || 'General Ledger Account')}</div>
               <div style="display:flex; gap:0.3rem; flex-wrap:wrap; margin-top:2px; align-items:center;">
                 <span class="c360-badge c360-badge-cyan" style="font-size:0.64rem; padding:0.05rem 0.32rem;">${this.esc(acc.account_category || 'Ledger')}</span>
@@ -772,32 +844,33 @@
                 ${isCloseCredit ? 'CR' : 'DR'}
               </span>
             </td>
-            <td>
-              ${(acc.pl_group_name || inactiveWarnMap.pl_group) ? `
-                <div style="font-weight: 700; color: #0C4A6E; font-size: 0.8rem;">${this.esc(acc.pl_group_name || inactiveWarnMap.pl_group?.name || 'Inactive P&L Group')}</div>
-                <code style="font-size: 0.7rem; color: #0284C7;">${this.esc(acc.pl_group_code || inactiveWarnMap.pl_group?.code || '')}</code>
-                ${this.renderDimStatusPill(cs.pl_group)}
-              ` : (acc.requires_pl_group
-                ? this.renderDimStatusPill(cs.pl_group || 'Unmapped')
-                : `<span style="color: #64748B; font-size: 0.73rem; font-style:italic;">Not Applicable</span>`)}
-            </td>
-            <td>${natureHtml}</td>
-            <td>${splitHtml}</td>
-            <td>${misHtml}</td>
-            <td>${sch3Html}</td>
-            <td>${cbHtml}</td>
+            <td>${plCellHtml}</td>
+            <td>${natureCellHtml}</td>
+            <td>${ccCellHtml}</td>
+            <td>${misCellHtml}</td>
+            <td>${sch3CellHtml}</td>
+            <td>${cbCellHtml}</td>
+            ${dynCcCellsHtml}
             <td>${sourceHtml}</td>
-            <td style="text-align: center;">
-              <span class="c360-badge ${stMeta.cls}">${this.esc(stMeta.label)}</span>
-              ${acc.six_master_status && acc.six_master_status !== stMeta.label ? `
+            <td style="text-align: center;" class="tb-row-status-cell">
+              ${isDirtyRow
+                ? (this.inlineEdits.get(tbId)?._isAutoSuggested && !this.inlineEdits.get(tbId)?.is_manually_modified
+                    ? `<span class="c360-badge c360-badge-cyan">Suggested (High)</span>`
+                    : `<span class="c360-badge c360-badge-amber">Manually Changed</span>`)
+                : `<span class="c360-badge ${stMeta.cls}">${this.esc(stMeta.label)}</span>`
+              }
+              ${!isDirtyRow && acc.six_master_status && acc.six_master_status !== stMeta.label ? `
                 <div style="margin-top:2px;"><span class="c360-badge ${sixBadgeCls}" style="font-size:0.64rem; padding:0.04rem 0.35rem;">6M: ${this.esc(acc.six_master_status)}</span></div>
               ` : ''}
             </td>
             <td style="text-align: right;">
               <div style="display: inline-flex; align-items: center; gap: 0.25rem;">
+                ${isDirtyRow && this.permissions.canEdit ? `
+                  <button type="button" class="c360-btn-primary" style="height: 27px; padding: 0 0.5rem; font-size: 0.74rem;" onclick="tbDesk.saveInlineRow(${tbId})">Save</button>
+                ` : ''}
                 ${isMappable && this.permissions.canEdit ? `
-                  <button type="button" class="c360-btn-secondary" style="height: 27px; padding: 0 0.5rem; font-size: 0.74rem;" onclick="tbDesk.openMapModal(${tbId})">
-                    ${hasAnyMapping ? 'Edit' : 'Map'}
+                  <button type="button" class="c360-btn-secondary" style="height: 27px; padding: 0 0.45rem; font-size: 0.72rem;" onclick="tbDesk.openMapModal(${tbId})" title="Open detailed mapping & multi-CC split modal">
+                    Modal
                   </button>
                 ` : ''}
                 ${isMappable && acc.status === 'Pending Review' && this.permissions.canEdit ? `
@@ -827,7 +900,423 @@
       if (info) {
         info.textContent = `Showing ${total === 0 ? 0 : startIndex + 1} to ${endIndex} of ${total} accounts`;
       }
+      this.updateInlineToolbarState();
       this.renderPagination(totalPages);
+    }
+
+    buildInlineSelect(tbId, fieldKey, currentVal, optionsList, placeholder, idKey, codeKey, nameKey, disabled) {
+      let opts = `<option value="">${this.esc(placeholder)}</option>`;
+      optionsList.forEach(o => {
+        const oid = String(o[idKey]);
+        const sel = String(currentVal || '') === oid ? 'selected' : '';
+        const lbl = `${o[codeKey] || ''} — ${o[nameKey] || ''}`.replace(/^\s*—\s*/, '');
+        opts += `<option value="${this.esc(oid)}" ${sel}>${this.esc(lbl)}</option>`;
+      });
+      return `<select class="c360-inline-select" ${disabled ? 'disabled' : ''} onchange="tbDesk.onInlineCellChange(${tbId}, '${fieldKey}', this.value ? Number(this.value) : null)">${opts}</select>`;
+    }
+
+    onInlineCellChange(tbId, fieldKey, newVal) {
+      const acc = this.accounts.find(a => Number(a.tb_id) === Number(tbId));
+      if (!acc) return;
+      if (!this.inlineEdits.has(tbId)) {
+        const ccAllocs = (acc.allocations || []).filter(al => al.cost_center_id);
+        this.inlineEdits.set(tbId, {
+          tb_id: tbId,
+          acc_code: acc.acc_code,
+          location_code: acc.plant_code || '',
+          mapping_scope: acc.plant_code ? 'PLANT' : 'COMPANY',
+          period_id: this.periodFilter !== 'ALL' ? Number(this.periodFilter) : (acc.period_id || null),
+          pl_group_id: acc.pl_group_id || null,
+          expense_id: acc.expense_id || acc.nature_of_expense_id || null,
+          cost_center_id: ccAllocs.length === 1 ? Number(ccAllocs[0].cost_center_id) : null,
+          mis_master_id: acc.mis_master_id || null,
+          schedule_iii_group_id: acc.schedule_iii_group_id || null,
+          costing_basis_id: acc.costing_basis_id || null,
+          is_manually_modified: true
+        });
+      }
+      const entry = this.inlineEdits.get(tbId);
+      entry[fieldKey] = newVal;
+      entry.is_manually_modified = true;
+
+      const tr = this.tableBody?.querySelector(`tr[data-tb-id="${tbId}"]`);
+      if (tr) {
+        tr.classList.add('row-dirty');
+        const stCell = tr.querySelector('.tb-row-status-cell');
+        if (stCell) stCell.innerHTML = `<span class="c360-badge c360-badge-amber">Manually Changed</span>`;
+      }
+      this.updateInlineToolbarState();
+    }
+
+    updateInlineToolbarState() {
+      const cnt = this.inlineEdits.size;
+      const saveBtn = document.getElementById('btnSaveInlineChanges');
+      const discBtn = document.getElementById('btnDiscardInlineChanges');
+      const cntEl = document.getElementById('tbInlineDirtyCount');
+      if (cntEl) cntEl.textContent = String(cnt);
+      if (saveBtn) saveBtn.disabled = cnt === 0;
+      if (discBtn) discBtn.disabled = cnt === 0;
+
+      // Update Save Costing Allocation count (pending splits + inline single CC selections)
+      let costingPending = this.pendingCostingSplits.size;
+      this.inlineEdits.forEach((ed, id) => {
+        if (ed.cost_center_id && !this.pendingCostingSplits.has(id)) costingPending++;
+      });
+      const cCntEl = document.getElementById('tbCostingDirtyCount');
+      const cBtn = document.getElementById('btnSaveCostingAllocation');
+      if (cCntEl) cCntEl.textContent = String(costingPending);
+      if (cBtn) cBtn.disabled = costingPending === 0;
+    }
+
+    async loadDynamicCostingColumns() {
+      try {
+        const qs = this.buildPeriodQuery(new URLSearchParams({ action: 'dynamic_columns' }));
+        if (this.plantFilter && this.plantFilter !== 'ALL' && this.plantFilter !== 'CONSO') {
+          qs.set('plant', this.plantFilter);
+        }
+        const resp = await fetch(`${this.costingAllocApiUrl}?${qs.toString()}`, { credentials: 'same-origin' });
+        const res = await this.parseJsonResponse(resp);
+        if (resp.ok && res.success) {
+          this.dynamicCcColumns = Array.isArray(res.columns) ? res.columns : [];
+          this.savedCostingByTb.clear();
+          const byTb = res.allocations_by_tb || {};
+          Object.keys(byTb).forEach(k => {
+            this.savedCostingByTb.set(Number(k), byTb[k]);
+          });
+        }
+      } catch (_) { /* Non-fatal if no costing allocations yet */ }
+    }
+
+    getEffectiveDynamicCcColumns() {
+      const map = new Map();
+      (this.dynamicCcColumns || []).forEach(c => map.set(Number(c.cost_centre_id), c));
+      this.pendingCostingSplits.forEach(rec => {
+        (rec.splits || []).forEach(sp => {
+          const id = Number(sp.cost_centre_id);
+          if (id > 0 && !map.has(id)) {
+            const m = (this.masterOptions.cost_centers || []).find(x => Number(x.id) === id);
+            map.set(id, {
+              cost_centre_id: id,
+              cc_code: m ? m.cc_code : (`CC-${id}`),
+              cc_name: m ? m.cc_name : (`Cost Centre #${id}`)
+            });
+          }
+        });
+      });
+      return Array.from(map.values()).sort((a, b) => String(a.cc_code + a.cc_name).localeCompare(String(b.cc_code + b.cc_name)));
+    }
+
+    renderDynamicCcHeaders() {
+      const headerRow = document.getElementById('tbTableHeaderRow');
+      const cbTh = document.getElementById('tbCostingBasisTh');
+      if (!headerRow || !cbTh) return [];
+      headerRow.querySelectorAll('.tb-dyn-cc-col').forEach(el => el.remove());
+
+      const cols = this.getEffectiveDynamicCcColumns();
+      let anchor = cbTh;
+      cols.forEach(c => {
+        const th = document.createElement('th');
+        th.className = 'tb-dyn-cc-col';
+        th.style.cssText = 'min-width:125px; text-align:right; background:#ECFDF5; color:#065F46;';
+        th.title = `${c.cc_code} — ${c.cc_name}`;
+        th.textContent = c.cc_name || c.cc_code;
+        anchor.insertAdjacentElement('afterend', th);
+        anchor = th;
+      });
+      return cols;
+    }
+
+    /* ============================================================
+       COST CENTRE ALLOCATION SPLIT MODAL (Reference Image 1)
+       ============================================================ */
+    openCostingSplitModal(tbId) {
+      const acc = this.accounts.find(a => Number(a.tb_id) === Number(tbId));
+      if (!acc) return;
+      this.activeCostingSplitTbId = Number(tbId);
+
+      const errEl = document.getElementById('csModalErrorBanner');
+      if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+
+      document.getElementById('csTxnRefId').textContent = `TXN ID: #${tbId}`;
+      document.getElementById('csAccName').textContent = acc.description || acc.acc_code;
+      document.getElementById('csAccCode').textContent = acc.acc_code;
+      document.getElementById('csPlClass').textContent = acc.pl_group_name || acc.account_category || '—';
+
+      const closing = Number(acc.closing_balance || 0);
+      document.getElementById('csClosingAmt').textContent = `₹${this.formatINR(closing)}`;
+      document.getElementById('csCostingBasis').innerHTML = `<span class="c360-badge c360-badge-cyan">${this.esc(acc.costing_basis_name || 'Unassigned')}</span>`;
+      document.getElementById('csNature').textContent = acc.nature_of_expense || '—';
+      document.getElementById('csPlant').textContent = acc.plant_code || 'Company';
+      document.getElementById('csPeriod').textContent = acc.period_code || (this.context.fyLabel || 'Active Period');
+
+      const existing = this.pendingCostingSplits.get(Number(tbId)) || this.savedCostingByTb.get(Number(tbId));
+      if (existing && Array.isArray(existing.splits) && existing.splits.length > 0) {
+        this.activeCostingSplitRows = existing.splits.map(s => ({
+          cost_centre_id: Number(s.cost_centre_id),
+          allocation_percentage: Number(s.allocation_percentage)
+        }));
+      } else {
+        const inlineCc = this.inlineEdits.get(Number(tbId))?.cost_center_id;
+        const firstCc = inlineCc || (this.masterOptions.cost_centers?.[0]?.id ? Number(this.masterOptions.cost_centers[0].id) : '');
+        this.activeCostingSplitRows = firstCc ? [{ cost_centre_id: firstCc, allocation_percentage: 100 }] : [];
+      }
+
+      this.renderCostingSplitRows();
+      document.getElementById('costingSplitModal').classList.add('open');
+    }
+
+    closeCostingSplitModal() {
+      document.getElementById('costingSplitModal').classList.remove('open');
+      this.activeCostingSplitTbId = null;
+    }
+
+    addCostingSplitRow() {
+      const used = new Set(this.activeCostingSplitRows.map(r => Number(r.cost_centre_id)));
+      const nextCc = (this.masterOptions.cost_centers || []).find(c => !used.has(Number(c.id)));
+      if (!nextCc) {
+        this.showToast('All available Cost Centres are already added.', 'warning');
+        return;
+      }
+      const curSum = this.activeCostingSplitRows.reduce((s, r) => s + Number(r.allocation_percentage || 0), 0);
+      const rem = Math.max(0, Math.round((100 - curSum) * 100) / 100);
+      this.activeCostingSplitRows.push({ cost_centre_id: Number(nextCc.id), allocation_percentage: rem });
+      this.renderCostingSplitRows();
+    }
+
+    removeCostingSplitRow(idx) {
+      this.activeCostingSplitRows.splice(idx, 1);
+      this.renderCostingSplitRows();
+    }
+
+    onCostingSplitFieldChange(idx, key, val) {
+      if (!this.activeCostingSplitRows[idx]) return;
+      this.activeCostingSplitRows[idx][key] = key === 'cost_centre_id' ? (val ? Number(val) : '') : (val === '' ? 0 : Number(val));
+      this.recalcCostingSplitModal();
+    }
+
+    renderCostingSplitRows() {
+      const tbody = document.getElementById('csSplitsBody');
+      if (!tbody) return;
+      const ccs = this.masterOptions.cost_centers || [];
+      tbody.innerHTML = this.activeCostingSplitRows.map((row, idx) => {
+        const opts = ccs.map(c => {
+          const sel = Number(row.cost_centre_id) === Number(c.id) ? 'selected' : '';
+          return `<option value="${c.id}" ${sel}>${this.esc(c.cc_name)} (${this.esc(c.cc_code)})</option>`;
+        }).join('');
+        return `
+          <tr style="border-bottom:1px solid #F1F5F9;">
+            <td style="padding:0.55rem 0.75rem;">
+              <select class="c360-inline-select" style="height:34px;" onchange="tbDesk.onCostingSplitFieldChange(${idx}, 'cost_centre_id', this.value)">
+                <option value="">-- Select Cost Centre --</option>
+                ${opts}
+              </select>
+            </td>
+            <td style="padding:0.55rem 0.75rem;">
+              <div style="display:flex; align-items:center; gap:0.35rem;">
+                <input type="number" step="0.01" min="0.01" max="100" value="${row.allocation_percentage}" class="c360-inline-select" style="height:34px; text-align:right;" oninput="tbDesk.onCostingSplitFieldChange(${idx}, 'allocation_percentage', this.value)">
+                <span style="color:#64748B; font-weight:700;">%</span>
+              </div>
+            </td>
+            <td id="csRowAmt_${idx}" style="padding:0.55rem 0.75rem; text-align:right; font-family:monospace; font-weight:700; color:#0F172A;">₹0.00</td>
+            <td style="padding:0.55rem 0.75rem; text-align:center;">
+              <button type="button" onclick="tbDesk.removeCostingSplitRow(${idx})" style="width:28px; height:28px; border-radius:6px; border:1px solid #FECACA; background:#FEF2F2; color:#DC2626; cursor:pointer; font-weight:700;">&times;</button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+      this.recalcCostingSplitModal();
+    }
+
+    recalcCostingSplitModal() {
+      const acc = this.accounts.find(a => Number(a.tb_id) === Number(this.activeCostingSplitTbId));
+      const origClosing = Number(acc?.closing_balance || 0);
+      const totalPaise = Math.round(origClosing * 100);
+
+      let totalPct = 0;
+      let allocatedPaiseSum = 0;
+      const seen = new Set();
+      let hasDup = false;
+      let hasInvalidRow = this.activeCostingSplitRows.length === 0;
+
+      const rowAmounts = [];
+      this.activeCostingSplitRows.forEach((r, idx) => {
+        const ccId = Number(r.cost_centre_id);
+        const pct = Number(r.allocation_percentage || 0);
+        if (!ccId || pct <= 0 || pct > 100) hasInvalidRow = true;
+        if (ccId) {
+          if (seen.has(ccId)) hasDup = true;
+          seen.add(ccId);
+        }
+        totalPct += pct;
+
+        let rowPaise = 0;
+        if (totalPaise !== 0) {
+          if (idx === this.activeCostingSplitRows.length - 1 && Math.abs(totalPct - 100) < 0.0001) {
+            rowPaise = totalPaise - allocatedPaiseSum;
+          } else {
+            rowPaise = Math.round(totalPaise * (pct / 100));
+            allocatedPaiseSum += rowPaise;
+          }
+        }
+        const amt = rowPaise / 100;
+        rowAmounts.push(amt);
+        const cell = document.getElementById(`csRowAmt_${idx}`);
+        if (cell) cell.textContent = `₹${this.formatINR(amt)}`;
+      });
+
+      const totalAmt = rowAmounts.reduce((s, v) => s + v, 0);
+      const remAmt = (totalPaise / 100) - totalAmt;
+
+      document.getElementById('csSumOrig').textContent = `₹${this.formatINR(origClosing)}`;
+      document.getElementById('csSumPct').textContent = `${totalPct.toFixed(2)}%`;
+      document.getElementById('csSumAmt').textContent = `₹${this.formatINR(totalAmt)}`;
+      document.getElementById('csSumRem').textContent = Math.abs(remAmt) < 0.005 ? '0' : `₹${this.formatINR(remAmt)}`;
+
+      const banner = document.getElementById('csValidationBanner');
+      const saveBtn = document.getElementById('btnSaveCostingSplitModal');
+      const isBalanced = !hasInvalidRow && !hasDup && Math.abs(totalPct - 100) <= 0.0001 && Math.abs(remAmt) < 0.01;
+
+      if (hasDup) {
+        banner.style.cssText = 'padding:0.55rem 0.85rem; border-radius:6px; font-size:0.8rem; font-weight:700; background:#FEF2F2; border:1px solid #FECACA; color:#991B1B;';
+        banner.textContent = 'Duplicate Cost Centre selected. Each Cost Centre can only appear once.';
+      } else if (totalPct > 100.0001) {
+        banner.style.cssText = 'padding:0.55rem 0.85rem; border-radius:6px; font-size:0.8rem; font-weight:700; background:#FEF2F2; border:1px solid #FECACA; color:#991B1B;';
+        banner.textContent = `Total allocated percentage (${totalPct.toFixed(2)}%) exceeds 100.00%.`;
+      } else if (!isBalanced) {
+        banner.style.cssText = 'padding:0.55rem 0.85rem; border-radius:6px; font-size:0.8rem; font-weight:700; background:#FFFBEB; border:1px solid #FCD34D; color:#92400E;';
+        banner.textContent = `Unbalanced (${totalPct.toFixed(2)}%) — Remaining ${(100 - totalPct).toFixed(2)}% (₹${this.formatINR(remAmt)}) must be allocated to reach 100.00%.`;
+      } else {
+        banner.style.cssText = 'padding:0.55rem 0.85rem; border-radius:6px; font-size:0.8rem; font-weight:700; background:#ECFDF5; border:1px solid #A7F3D0; color:#065F46;';
+        banner.textContent = `✓ Balanced (100.00%) — Total allocated currency matches CLOSING (₹${this.formatINR(origClosing)}). Ready to save.`;
+      }
+      if (saveBtn) saveBtn.disabled = !isBalanced;
+      return { isBalanced, rowAmounts };
+    }
+
+    async saveCostingSplitModal() {
+      const tbId = this.activeCostingSplitTbId;
+      if (!tbId) return;
+      const { isBalanced, rowAmounts } = this.recalcCostingSplitModal();
+      if (!isBalanced) return;
+
+      const splits = this.activeCostingSplitRows.map((r, idx) => ({
+        cost_centre_id: Number(r.cost_centre_id),
+        allocation_percentage: Number(r.allocation_percentage),
+        allocated_amount: rowAmounts[idx]
+      }));
+
+      try {
+        const resp = await fetch(`${this.costingAllocApiUrl}?action=save`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ trial_balance_id: tbId, splits })
+        });
+        const res = await resp.json();
+        if (!resp.ok || !res.success) {
+          const errEl = document.getElementById('csModalErrorBanner');
+          if (errEl) { errEl.textContent = res.message || 'Failed to save allocation.'; errEl.style.display = 'block'; }
+          return;
+        }
+        this.pendingCostingSplits.delete(tbId);
+        this.closeCostingSplitModal();
+        this.showToast(res.message || 'Costing allocation saved.', 'success');
+        await this.loadDynamicCostingColumns();
+        this.renderDesk();
+      } catch (err) {
+        this.showToast(err.message || 'Network error saving allocation.', 'error');
+      }
+    }
+
+    async saveAllCostingAllocations() {
+      const items = [];
+      this.pendingCostingSplits.forEach((rec, tbId) => {
+        items.push({ trial_balance_id: tbId, splits: rec.splits });
+      });
+      this.inlineEdits.forEach((ed, tbId) => {
+        if (ed.cost_center_id && !this.pendingCostingSplits.has(tbId)) {
+          items.push({
+            trial_balance_id: tbId,
+            costing_basis_id: ed.costing_basis_id || null,
+            splits: [{ cost_centre_id: Number(ed.cost_center_id), allocation_percentage: 100 }]
+          });
+        }
+      });
+      if (items.length === 0) {
+        this.showToast('No pending Costing Allocations to save. Use Split or select a Cost Centre first.', 'info');
+        return;
+      }
+
+      try {
+        const resp = await fetch(`${this.costingAllocApiUrl}?action=bulk_save`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items })
+        });
+        const res = await resp.json();
+        if (!resp.ok || !res.success) {
+          this.showToast(res.message || 'Failed to save costing allocations.', 'error');
+          return;
+        }
+        this.pendingCostingSplits.clear();
+        this.showToast(res.message || 'Costing allocations saved.', 'success');
+        await this.loadDynamicCostingColumns();
+        this.renderDesk();
+      } catch (err) {
+        this.showToast(err.message || 'Network error saving costing allocations.', 'error');
+      }
+    }
+
+    discardInlineChanges() {
+      if (this.inlineEdits.size === 0) return;
+      if (!confirm(`Discard ${this.inlineEdits.size} unsaved inline row edit(s)?`)) return;
+      this.inlineEdits.clear();
+      this.renderDesk();
+      this.showToast('Unsaved inline edits discarded.', 'info');
+    }
+
+    async saveInlineRow(tbId) {
+      const entry = this.inlineEdits.get(tbId);
+      if (!entry) return;
+      await this.persistInlineRows([entry]);
+    }
+
+    async saveAllInlineChanges() {
+      if (this.inlineEdits.size === 0) return;
+      await this.persistInlineRows(Array.from(this.inlineEdits.values()));
+    }
+
+    async persistInlineRows(rowsPayload) {
+      try {
+        const res = await fetch(`${this.apiUrl}?action=bulk_inline_save`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rows: rowsPayload })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          this.showToast(data.message || 'Failed to save inline mappings.', 'error');
+          return;
+        }
+        (data.results || []).forEach(r => {
+          if (r.status === 'SUCCESS') {
+            const match = rowsPayload.find(p => p.acc_code === r.acc_code);
+            if (match) this.inlineEdits.delete(match.tb_id);
+          }
+        });
+        if (data.failure_count > 0) {
+          const firstFail = (data.results || []).find(r => r.status === 'FAILED');
+          this.showToast(`Saved ${data.success_count}, failed ${data.failure_count}: ${firstFail?.message || ''}`, 'warning');
+        } else {
+          this.showToast(data.message || `Saved ${data.success_count} row(s).`, 'success');
+        }
+        this.updateInlineToolbarState();
+        await this.loadMappingDesk();
+      } catch (err) {
+        this.showToast(err.message || 'Network error saving inline mappings.', 'error');
+      }
     }
 
     renderPagination(totalPages) {
@@ -2070,12 +2559,7 @@
     }
 
     async openAutoMapPreview() {
-      const modal = document.getElementById('autoMapPreviewModal');
-      const body = document.getElementById('autoMapPreviewBody');
-      const btn = document.getElementById('btnApplyAutoMap');
-      body.innerHTML = '<div style="padding:1.5rem; text-align:center; color:#64748B;">Generating automatic mapping suggestions...</div>';
-      if (btn) btn.style.display = 'none';
-      modal.classList.add('open');
+      this.showToast('Fetching high-confidence Global Master suggestions...', 'info');
 
       try {
         const qs = this.buildPeriodQuery(new URLSearchParams({ action: 'auto_map_suggestions', include_all: '1' }));
@@ -2090,16 +2574,68 @@
         }
 
         const rawList = Array.isArray(res.suggestions) ? res.suggestions : [];
-        this.pendingSuggestions = rawList.map(s => ({
-          ...s,
-          _reviewDecision: 'Pending Review',
-          _canAccept: (s.confidence === 'High' || s.confidence === 'Medium') && Array.isArray(s.allocations) && s.allocations.length > 0
-        }));
-        this.lastConfidenceSummary = res.confidence_summary || null;
+        let highApplied = 0;
+        let otherCount = 0;
 
-        this.renderAutoMapSuggestions();
+        rawList.forEach(s => {
+          const isHigh = String(s.confidence || '').toLowerCase() === 'high' || Number(s.confidence_score || 0) >= 80;
+          const firstAlloc = Array.isArray(s.allocations) && s.allocations.length > 0 ? s.allocations[0] : null;
+          if (!isHigh || !firstAlloc) {
+            otherCount++;
+            return;
+          }
+
+          // Match row in loaded accounts (prefer tb_id, fallback to acc_code + plant_code)
+          const acc = this.accounts.find(a =>
+            (s.tb_id && Number(a.tb_id) === Number(s.tb_id)) ||
+            (String(a.acc_code).toUpperCase() === String(s.acc_code || '').toUpperCase() &&
+             (!s.plant_code || String(a.plant_code || '').toUpperCase() === String(s.plant_code || '').toUpperCase()))
+          );
+          if (!acc || acc.is_header || acc.is_conso) return;
+
+          const tbId = Number(acc.tb_id);
+          // Do not overwrite rows the user already edited or already mapped
+          if (this.inlineEdits.has(tbId)) return;
+          if (Array.isArray(acc.allocations) && acc.allocations.length > 0 && acc.status === 'Mapped') return;
+
+          const entry = {
+            tb_id: tbId,
+            acc_code: acc.acc_code,
+            location_code: acc.plant_code || '',
+            mapping_scope: acc.plant_code ? 'PLANT' : 'COMPANY',
+            period_id: this.periodFilter !== 'ALL' ? Number(this.periodFilter) : (acc.period_id || null),
+            pl_group_id: firstAlloc.pl_group_id ? Number(firstAlloc.pl_group_id) : (acc.pl_group_id || null),
+            expense_id: firstAlloc.expense_id ? Number(firstAlloc.expense_id) : (acc.expense_id || null),
+            cost_center_id: firstAlloc.cost_center_id ? Number(firstAlloc.cost_center_id) : null,
+            mis_master_id: firstAlloc.mis_master_id ? Number(firstAlloc.mis_master_id) : (acc.mis_master_id || null),
+            schedule_iii_group_id: firstAlloc.schedule_iii_group_id ? Number(firstAlloc.schedule_iii_group_id) : (acc.schedule_iii_group_id || null),
+            costing_basis_id: firstAlloc.costing_basis_id ? Number(firstAlloc.costing_basis_id) : (acc.costing_basis_id || null),
+            is_manually_modified: false,
+            _isAutoSuggested: true,
+            suggestion_metadata: {
+              confidence: s.confidence,
+              source: s.suggestion_source || 'auto_suggest',
+              reason: s.match_reason || ''
+            }
+          };
+
+          const hasAnySuggestedId = entry.pl_group_id || entry.expense_id || entry.cost_center_id || entry.mis_master_id || entry.schedule_iii_group_id || entry.costing_basis_id;
+          if (hasAnySuggestedId) {
+            this.inlineEdits.set(tbId, entry);
+            highApplied++;
+          } else {
+            otherCount++;
+          }
+        });
+
+        this.renderDesk();
+        if (highApplied > 0) {
+          this.showToast(`Auto-mapped ${highApplied} high-confidence account(s) into the grid (${otherCount} left for manual selection). Edit any dropdown or click Save All.`, 'success');
+        } else {
+          this.showToast(`No new high-confidence matches found (${otherCount} account(s) available for manual selection from Global Masters).`, 'info');
+        }
       } catch (err) {
-        body.innerHTML = `<div style="padding:1.5rem; text-align:center; color:#DC2626;">${this.esc(err.message)}</div>`;
+        this.showToast(err.message || 'Failed to generate suggestions.', 'error');
       }
     }
 

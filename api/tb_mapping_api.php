@@ -112,6 +112,7 @@ $actionPermissionMap = [
     'create_mapping'       => 'can_create',
     'update_mapping'       => 'can_edit',
     'bulk_map'             => 'can_create',
+    'bulk_inline_save'     => 'can_edit',
     'auto_map'             => 'can_create',
     'review'               => 'can_edit',
     'unmap'                => 'can_delete'
@@ -459,6 +460,17 @@ try {
         case 'downstream_summary':
             $dsRes = getSixMasterDownstreamSummary($custPdo, $companyCode, $effectivePeriodId, $effectivePlant !== '' ? $effectivePlant : null);
             echo json_encode($dsRes);
+            break;
+
+        case 'bulk_inline_save':
+            $rowsPayload = $requestData['rows'] ?? [];
+            if (!is_array($rowsPayload) || empty($rowsPayload)) {
+                http_response_code(400);
+                echo json_encode(['success' => false, 'error_code' => 'MISSING_ROWS', 'message' => 'rows array is required for bulk_inline_save.']);
+                exit;
+            }
+            $res = bulkSaveInlineRowMappings($custPdo, $rowsPayload, $execContext);
+            echo json_encode($res);
             break;
 
         default:

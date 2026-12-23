@@ -118,6 +118,50 @@ $activeFyLabel = $computeFyFromPeriod($activePeriodRow, $activePeriodName ?? '')
 .c360-tb-kpi-sub {
   font-size: 0.72rem;
   font-weight: 600;
+}
+.c360-inline-select {
+  width: 100%;
+  min-width: 125px;
+  height: 28px;
+  padding: 0 0.35rem;
+  font-size: 0.74rem;
+  border: 1px solid #CBD5E1;
+  border-radius: 5px;
+  background: #FFFFFF;
+  color: #0F172A;
+  font-family: inherit;
+}
+.c360-inline-select:focus {
+  outline: none;
+  border-color: var(--c360-royal-blue);
+  box-shadow: 0 0 0 2px rgba(0, 119, 215, 0.15);
+}
+.c360-inline-select:disabled {
+  background: #F8FAFC;
+  color: #94A3B8;
+  cursor: not-allowed;
+}
+tr.row-dirty td {
+  background: #FFFBEB !important;
+}
+.c360-sticky-col-1 {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  background: #FFFFFF;
+}
+.c360-sticky-col-2 {
+  position: sticky;
+  left: 105px;
+  z-index: 3;
+  background: #FFFFFF;
+  box-shadow: 2px 0 4px rgba(15, 23, 42, 0.05);
+}
+thead th.c360-sticky-col-1,
+thead th.c360-sticky-col-2 {
+  z-index: 6;
+  background: #F1F5F9;
+}
   display: flex;
   align-items: center;
   gap: 0.35rem;
@@ -310,6 +354,88 @@ tr.tb-row-invalid td:first-child { border-left: 3px solid #DC2626; }
   border-radius: 6px;
 }
 
+/* Modal Overlay & Toast Styles */
+.c360-modal-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.55);
+  z-index: 9999;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+.c360-modal-overlay.open {
+  display: flex;
+}
+.c360-modal-dialog {
+  background: #FFFFFF;
+  border-radius: 10px;
+  width: 100%;
+  max-width: 640px;
+  box-shadow: 0 20px 50px rgba(0,0,0,0.25);
+  overflow: hidden;
+}
+.c360-modal-header {
+  background: var(--c360-navy-dark, #033665);
+  color: #FFFFFF;
+  padding: 0.95rem 1.35rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.c360-modal-header h3 {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 700;
+}
+.c360-modal-close-btn {
+  background: transparent;
+  border: none;
+  color: #FFFFFF;
+  font-size: 1.35rem;
+  cursor: pointer;
+  opacity: 0.85;
+}
+.c360-modal-body {
+  padding: 1.25rem 1.35rem;
+  color: var(--c360-text-primary);
+  font-size: 0.86rem;
+  max-height: 75vh;
+  overflow-y: auto;
+}
+.c360-modal-footer {
+  padding: 0.85rem 1.35rem;
+  background: #F8FAFC;
+  border-top: 1px solid var(--c360-border);
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+.c360-toast-container {
+  position: fixed;
+  bottom: 1.5rem;
+  right: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  z-index: 10000;
+}
+.c360-toast {
+  padding: 0.8rem 1.2rem;
+  border-radius: 6px;
+  box-shadow: 0 10px 25px rgba(0,0,0,0.2);
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #FFFFFF;
+  min-width: 280px;
+  max-width: 440px;
+}
+.c360-toast-success { background: #065F46; }
+.c360-toast-error   { background: #991B1B; }
+.c360-toast-warning { background: #92400E; }
+.c360-toast-info    { background: #075985; }
+
 /* Modal Validation Error Banner */
 .c360-modal-error-banner {
   display: none;
@@ -326,190 +452,10 @@ tr.tb-row-invalid td:first-child { border-left: 3px solid #DC2626; }
 
 <div class="c360-tb-container" id="c360TbContainer">
 
-  <!-- PAGE HEADER & CONTEXT -->
-  <div class="c360-page-header">
-    <div>
-      <div class="c360-breadcrumb">
-        <a href="<?= htmlspecialchars($baseUrlPrefix) ?>dashboard.php">Dashboard</a>
-        <span>&rsaquo;</span>
-        <span>Master Management</span>
-        <span>&rsaquo;</span>
-        <span style="color: var(--c360-text-primary); font-weight: 700;">Trial Balance Mapping</span>
-      </div>
-      <h1 class="c360-header-title">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color: var(--c360-royal-blue);">
-          <circle cx="18" cy="18" r="3"></circle>
-          <circle cx="6" cy="6" r="3"></circle>
-          <path d="M13 6h3a2 2 0 0 1 2 2v7"></path>
-          <line x1="6" y1="9" x2="6" y2="21"></line>
-        </svg>
-        Trial Balance Mapping Desk
-        <span class="c360-badge c360-badge-purple" id="tbTotalBadge" style="font-size: 0.75rem; padding: 0.15rem 0.55rem;">Loading...</span>
-      </h1>
-      <div class="c360-header-desc">
-        Classify General Ledger accounts across all Six Masters (P&amp;L Group, Nature of Expense, Cost Centre, MIS Group, Schedule III Group, and Costing Basis) with Company Defaults, Plant Overrides, and audit history.
-      </div>
-    </div>
-
-    <!-- Active Scope Pills + Financial Period Selector + Refresh -->
-    <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
-      <span class="c360-scope-tag" title="Selected Customer Organization">
-        <span style="opacity: 0.7; margin-right: 4px;">Customer:</span>
-        <strong id="tbScopeCustomer"><?= htmlspecialchars($activeCustomerName ?: ($activeCustomerId ? ('Customer #' . $activeCustomerId) : 'Not Selected')) ?></strong>
-      </span>
-      <span class="c360-scope-tag" title="Selected Company Code">
-        <span style="opacity: 0.7; margin-right: 4px;">Company:</span>
-        <strong id="tbScopeCompany"><?= htmlspecialchars($activeCompanyCode ?: '—') ?></strong>
-      </span>
-      <span class="c360-scope-tag" style="background: #EFF6FF; border-color: #BFDBFE; color: #1E40AF;" title="Selected Financial Year">
-        <span style="opacity: 0.75; margin-right: 4px;">Financial Year:</span>
-        <strong id="tbFyDisplay"><?= htmlspecialchars($activeFyLabel) ?></strong>
-      </span>
-      <label class="c360-scope-tag" style="background: #F0FDF4; border-color: #BBF7D0; color: #15803D; display:inline-flex; align-items:center; gap:0.35rem;">
-        <span style="opacity: 0.75;">Period:</span>
-        <select id="tbPeriodFilter" style="border:none; background:transparent; font-weight:700; color:#15803D; outline:none; cursor:pointer;" onchange="tbDesk.onFilterPeriod(this.value)">
-          <option value="ALL">All Periods</option>
-          <?php if (!empty($availablePeriods)): ?>
-            <?php foreach ($availablePeriods as $per): ?>
-              <?php $pid = (int)($per['period_id'] ?? 0); ?>
-              <option value="<?= $pid ?>" <?= ((int)($activePeriodId ?? 0) === $pid) ? 'selected' : '' ?>>
-                <?= htmlspecialchars($per['period_name'] ?? $per['period_code'] ?? ('Period ' . $pid)) ?>
-              </option>
-            <?php endforeach; ?>
-          <?php elseif (!empty($activePeriodId)): ?>
-            <option value="<?= (int)$activePeriodId ?>" selected><?= htmlspecialchars($activePeriodName ?: ('Period ' . $activePeriodId)) ?></option>
-          <?php endif; ?>
-        </select>
-      </label>
-      <button type="button" class="c360-btn-secondary" id="btnHeaderRefresh" onclick="tbDesk.refreshDesk()" title="Refresh Summary & Trial Balance Accounts" style="height: 34px; padding: 0 0.75rem;">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-        Refresh
-      </button>
-    </div>
-  </div>
-
-  <!-- ERROR / DIAGNOSTIC BANNER (shown on API / DB privilege errors) -->
+  <!-- ERROR / DIAGNOSTIC BANNER (shown only on API / DB errors) -->
   <div id="tbErrorBanner" class="c360-scope-banner" style="display:none; background:#FEF2F2; border-color:#FECACA; color:#991B1B; justify-content:space-between; align-items:center; gap:1rem;">
     <div id="tbErrorMessage" style="font-weight:600;">Unable to load Trial Balance data.</div>
     <button type="button" class="c360-btn-secondary" onclick="tbDesk.loadMappingDesk()" style="border-color:#FCA5A5; color:#991B1B;">Retry</button>
-  </div>
-
-  <!-- CONSO VS PLANTS RECONCILIATION NOTICE (when Conso sheet exists) -->
-  <div id="tbConsoBanner" class="c360-scope-banner" style="display:none; background:#EFF6FF; border-color:#BFDBFE; color:#1E40AF; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap;">
-    <div id="tbConsoSummaryText" style="font-size:0.84rem; font-weight:600;"></div>
-    <button type="button" class="c360-btn-secondary" onclick="tbDesk.openConsoModal()" style="font-size:0.78rem; padding:0.3rem 0.7rem;">
-      Inspect Conso Reconciliation
-    </button>
-  </div>
-
-  <!-- INACTIVE GLOBAL MASTER REFERENCE WARNING BANNER -->
-  <div id="tbInactiveRefBanner" class="c360-scope-banner" style="display:none; background:#FFFBEB; border-color:#FCD34D; border-left:4px solid #F59E0B; color:#92400E; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap;">
-    <div id="tbInactiveRefText" style="font-size:0.84rem; font-weight:600;"></div>
-    <button type="button" class="c360-btn-secondary" onclick="tbDesk.onFilterStatus('INACTIVE_REF', null)" style="font-size:0.78rem; padding:0.3rem 0.7rem; color:#92400E; border-color:#FCD34D;">
-      Filter Inactive Master References
-    </button>
-  </div>
-
-  <!-- SUMMARY DASHBOARD CARDS (Dynamic Six-Master Metrics + Progress Bar via action=summary) -->
-  <div class="c360-tb-kpi-grid">
-    <div class="c360-tb-kpi-card" style="border-left: 4px solid var(--c360-royal-blue);">
-      <div class="c360-tb-kpi-title">Total Accounts</div>
-      <div class="c360-tb-kpi-val" id="kpiTbTotal">—</div>
-      <div class="c360-tb-kpi-sub" style="color: var(--c360-royal-blue);">
-        <span id="kpiTbDistinctSub">Applicable ledger rows in scope</span>
-      </div>
-    </div>
-
-    <div class="c360-tb-kpi-card" style="border-left: 4px solid #059669;">
-      <div class="c360-tb-kpi-title">Fully Classified (6M)</div>
-      <div class="c360-tb-kpi-val" id="kpiTbFullyClassified" style="color: #059669;">—</div>
-      <div class="c360-tb-kpi-sub" style="color: #059669;">
-        <span id="kpiTbSixCoverageSub">All applicable 6 masters completed</span>
-      </div>
-    </div>
-
-    <div class="c360-tb-kpi-card" style="border-left: 4px solid #16A34A;">
-      <div class="c360-tb-kpi-title">Mapped / Approved</div>
-      <div class="c360-tb-kpi-val" id="kpiTbMapped" style="color: #16A34A;">—</div>
-      <div class="c360-tb-kpi-sub" style="color: #16A34A;">
-        <span id="kpiTbMappedPercent">Core GL mappings completed</span>
-      </div>
-    </div>
-
-    <div class="c360-tb-kpi-card" style="border-left: 4px solid #EA580C;">
-      <div class="c360-tb-kpi-title">Partially Classified</div>
-      <div class="c360-tb-kpi-val" id="kpiTbPartialClassified" style="color: #EA580C;">—</div>
-      <div class="c360-tb-kpi-sub" style="color: #EA580C;">
-        <span id="kpiTbPartialSub">Missing one or more masters</span>
-      </div>
-    </div>
-
-    <div class="c360-tb-kpi-card" style="border-left: 4px solid #D97706;">
-      <div class="c360-tb-kpi-title">Unmapped Accounts</div>
-      <div class="c360-tb-kpi-val" id="kpiTbUnmapped" style="color: #D97706;">—</div>
-      <div class="c360-tb-kpi-sub" style="color: #D97706;">
-        <span id="kpiTbExceptionsSub">Unmapped &amp; partial exceptions</span>
-      </div>
-    </div>
-
-    <div class="c360-tb-kpi-card" style="border-left: 4px solid #6366F1;">
-      <div class="c360-tb-kpi-title">Suggested Mappings</div>
-      <div class="c360-tb-kpi-val" id="kpiTbSuggested" style="color: #4F46E5;">—</div>
-      <div class="c360-tb-kpi-sub" style="color: #4F46E5;">
-        <span id="kpiTbSuggestedSub">Auto-classification candidates</span>
-      </div>
-    </div>
-
-    <div class="c360-tb-kpi-card" style="border-left: 4px solid #0284C7;">
-      <div class="c360-tb-kpi-title">Pending Review</div>
-      <div class="c360-tb-kpi-val" id="kpiTbPending" style="color: #0284C7;">—</div>
-      <div class="c360-tb-kpi-sub" style="color: #0284C7;">
-        <span id="kpiTbPendingSub">Awaiting CMA approval</span>
-      </div>
-    </div>
-
-    <div class="c360-tb-kpi-card" style="border-left: 4px solid #15803D;">
-      <div class="c360-tb-kpi-title">Approved Accounts</div>
-      <div class="c360-tb-kpi-val" id="kpiTbApproved" style="color: #15803D;">—</div>
-      <div class="c360-tb-kpi-sub" style="color: #15803D;">
-        <span id="kpiTbApprovedSub">Ready for MIS &amp; Costing</span>
-      </div>
-    </div>
-
-    <div class="c360-tb-kpi-card" style="border-left: 4px solid #DC2626;">
-      <div class="c360-tb-kpi-title">CC Allocation Exceptions</div>
-      <div class="c360-tb-kpi-val" id="kpiTbCcExceptions" style="color: #DC2626;">—</div>
-      <div class="c360-tb-kpi-sub" style="color: #DC2626;">
-        <span id="kpiTbCcExSub">Missing or invalid CC splits</span>
-      </div>
-    </div>
-
-    <div class="c360-tb-kpi-card" style="border-left: 4px solid #0D9488;">
-      <div class="c360-tb-kpi-title">Mapping Coverage (%)</div>
-      <div class="c360-tb-kpi-val" id="kpiTbCoverage" style="color: #0D9488;">0%</div>
-      <div class="c360-tb-kpi-sub" style="color: #0D9488;">
-        <span id="kpiTbCoverageSub">Share of applicable accounts mapped</span>
-      </div>
-    </div>
-
-    <div class="c360-tb-kpi-card clickable" style="border-left: 4px solid #8B5CF6;" onclick="tbDesk.openActiveSplitsModal()" title="Click to inspect all active Cost Centre split rules">
-      <div class="c360-tb-kpi-title">Active Split Rules</div>
-      <div class="c360-tb-kpi-val" id="kpiTbSplits" style="color: #7C3AED;">—</div>
-      <div class="c360-tb-kpi-sub" style="color: #7C3AED;">
-        <span id="kpiTbRulesSub">Click to view active split rules</span>
-      </div>
-    </div>
-  </div>
-
-  <!-- MAPPING COVERAGE PROGRESS INDICATOR -->
-  <div class="c360-tb-progress-card">
-    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; font-size:0.78rem;">
-      <span style="font-weight:700; color:var(--c360-text-primary);">Overall Mapping Completion</span>
-      <span id="tbProgressLabel" style="font-weight:700; color:var(--c360-text-secondary);">0% (0 of 0 operational accounts fully mapped)</span>
-    </div>
-    <div class="c360-tb-progress-track">
-      <div class="c360-tb-progress-fill" id="tbProgressFill"></div>
-    </div>
   </div>
 
   <!-- PLANT-WISE TRIAL BALANCE TABS (action=plant_accounts) -->
@@ -564,6 +510,15 @@ tr.tb-row-invalid td:first-child { border-left: 3px solid #DC2626; }
       <!-- Actions -->
       <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
         <?php if ($canEdit): ?>
+          <button type="button" class="c360-btn-primary" id="btnSaveInlineChanges" onclick="tbDesk.saveAllInlineChanges()" disabled style="height: 34px; font-size: 0.78rem;" title="Save all inline row changes">
+            Save All (<span id="tbInlineDirtyCount">0</span>)
+          </button>
+          <button type="button" class="c360-btn-primary" id="btnSaveCostingAllocation" onclick="tbDesk.saveAllCostingAllocations()" style="height: 34px; font-size: 0.78rem; background:#059669; border-color:#059669;" title="Save Costing Allocations to Customer Database">
+            Save Costing Allocation (<span id="tbCostingDirtyCount">0</span>)
+          </button>
+          <button type="button" class="c360-btn-secondary" id="btnDiscardInlineChanges" onclick="tbDesk.discardInlineChanges()" disabled style="height: 34px; font-size: 0.78rem;" title="Discard unsaved inline edits">
+            Discard
+          </button>
           <button type="button" class="c360-btn-secondary" id="btnSelectUnmapped" onclick="tbDesk.selectUnmappedAccounts()" title="Select all unmapped mappable rows in current view" style="height: 34px; font-size: 0.78rem;">
             Select Unmapped
           </button>
@@ -591,7 +546,7 @@ tr.tb-row-invalid td:first-child { border-left: 3px solid #DC2626; }
     <div style="overflow-x: auto; max-height: 600px; overflow-y: auto;">
       <table class="c360-mapping-table" style="font-size: 0.81rem;">
         <thead style="position: sticky; top: 0; z-index: 5;">
-          <tr>
+          <tr id="tbTableHeaderRow">
             <th style="width: 32px; text-align: center;">
               <input type="checkbox" id="tbSelectAllChk" onchange="tbDesk.toggleSelectAll(this.checked)" title="Select all mappable accounts on page">
             </th>
@@ -620,7 +575,7 @@ tr.tb-row-invalid td:first-child { border-left: 3px solid #DC2626; }
             <th style="min-width: 145px;">Cost Centre</th>
             <th style="min-width: 140px;">MIS Group</th>
             <th style="min-width: 145px;">Schedule III</th>
-            <th style="min-width: 145px;">Costing Basis</th>
+            <th id="tbCostingBasisTh" style="min-width: 145px;">Costing Basis</th>
             <th style="min-width: 115px;">Mapping Source</th>
             <th class="c360-th-sort" data-sort="status" onclick="tbDesk.onSort('status')" style="min-width: 130px; text-align: center;">
               Mapping Status <span class="c360-sort-arrow">&#8597;</span>
@@ -651,6 +606,122 @@ tr.tb-row-invalid td:first-child { border-left: 3px solid #DC2626; }
     </div>
   </div>
 
+</div>
+
+<!-- MODAL: CONFIGURE ENTRY COST CENTRE ALLOCATION (Reference Image 1) -->
+<div class="c360-modal-overlay" id="costingSplitModal">
+  <div class="c360-modal-dialog" style="max-width: 880px;">
+    <div style="background:#ECFDF5; border-bottom:1px solid #A7F3D0; padding:1rem 1.35rem; display:flex; justify-content:space-between; align-items:flex-start; gap:1rem;">
+      <div>
+        <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap;">
+          <h3 style="margin:0; font-size:1.08rem; font-weight:800; color:#065F46;">Configure Entry Cost Centre Allocation</h3>
+          <span style="font-size:0.68rem; font-weight:800; padding:0.15rem 0.55rem; border-radius:999px; background:#D1FAE5; border:1px solid #6EE7B7; color:#065F46; letter-spacing:0.03em;">AUTOMATIC RULES ACTIVE</span>
+        </div>
+        <div style="font-size:0.8rem; color:#047857; margin-top:0.25rem;">
+          Set explicit Cost Centre percentages for this individual transaction. Overrides automatic rules for this entry.
+        </div>
+      </div>
+      <button type="button" onclick="tbDesk.closeCostingSplitModal()" style="background:transparent; border:none; font-size:1.4rem; color:#065F46; cursor:pointer; line-height:1;">&times;</button>
+    </div>
+
+    <div class="c360-modal-body" style="padding:1.25rem 1.35rem;">
+      <div id="csModalErrorBanner" class="c360-modal-error-banner"></div>
+
+      <!-- Source Transaction Details (Read-Only) -->
+      <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:0.9rem 1.1rem; margin-bottom:1.15rem;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
+          <span style="font-size:0.72rem; font-weight:800; color:#475569; letter-spacing:0.04em; text-transform:uppercase;">Source Transaction Details (Read-Only)</span>
+          <span id="csTxnRefId" style="font-size:0.74rem; font-family:monospace; font-weight:700; color:#64748B;">TXN ID: #—</span>
+        </div>
+        <div style="display:grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap:0.75rem 1rem;">
+          <div>
+            <div style="font-size:0.7rem; color:#64748B;">Account Name (ANAME)</div>
+            <div id="csAccName" style="font-size:0.84rem; font-weight:800; color:#0F172A; margin-top:2px;">—</div>
+          </div>
+          <div>
+            <div style="font-size:0.7rem; color:#64748B;">Account Code (ACODE)</div>
+            <div id="csAccCode" style="font-size:0.84rem; font-weight:700; font-family:monospace; color:#0F172A; margin-top:2px;">—</div>
+          </div>
+          <div>
+            <div style="font-size:0.7rem; color:#64748B;">P&amp;L Classification</div>
+            <div id="csPlClass" style="font-size:0.84rem; font-weight:700; color:#0F172A; margin-top:2px;">—</div>
+          </div>
+          <div>
+            <div style="font-size:0.7rem; color:#64748B;">CLOSING Amount</div>
+            <div id="csClosingAmt" style="font-size:0.95rem; font-weight:800; color:#059669; margin-top:2px;">₹0.00</div>
+          </div>
+          <div>
+            <div style="font-size:0.7rem; color:#64748B;">Costing Basis</div>
+            <div id="csCostingBasis" style="margin-top:3px;"><span class="c360-badge c360-badge-cyan">—</span></div>
+          </div>
+          <div>
+            <div style="font-size:0.7rem; color:#64748B;">Nature</div>
+            <div id="csNature" style="font-size:0.84rem; font-weight:700; color:#0F172A; margin-top:2px;">—</div>
+          </div>
+          <div>
+            <div style="font-size:0.7rem; color:#64748B;">Plant</div>
+            <div id="csPlant" style="font-size:0.84rem; font-weight:700; color:#0F172A; margin-top:2px;">—</div>
+          </div>
+          <div>
+            <div style="font-size:0.7rem; color:#64748B;">Financial Period</div>
+            <div id="csPeriod" style="font-size:0.84rem; font-weight:700; color:#0F172A; margin-top:2px;">—</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Cost Centre Allocation Splits -->
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
+        <h4 style="margin:0; font-size:0.92rem; font-weight:800; color:#0F172A;">Cost Centre Allocation Splits</h4>
+        <button type="button" class="c360-btn-secondary" style="height:32px; border-color:#6EE7B7; color:#047857; background:#FFFFFF; font-weight:700;" onclick="tbDesk.addCostingSplitRow()">
+          + Add Cost Centre
+        </button>
+      </div>
+
+      <div style="border:1px solid #E2E8F0; border-radius:8px; overflow:hidden; margin-bottom:1rem;">
+        <table style="width:100%; border-collapse:collapse; font-size:0.82rem;">
+          <thead>
+            <tr style="background:#F8FAFC; border-bottom:1px solid #E2E8F0;">
+              <th style="padding:0.6rem 0.75rem; text-align:left; font-size:0.72rem; color:#475569; text-transform:uppercase;">Target Cost Centre</th>
+              <th style="padding:0.6rem 0.75rem; text-align:left; font-size:0.72rem; color:#475569; text-transform:uppercase; width:165px;">Percentage (%)</th>
+              <th style="padding:0.6rem 0.75rem; text-align:right; font-size:0.72rem; color:#475569; text-transform:uppercase; width:165px;">Calculated Amount</th>
+              <th style="padding:0.6rem 0.75rem; text-align:center; font-size:0.72rem; color:#475569; text-transform:uppercase; width:80px;">Action</th>
+            </tr>
+          </thead>
+          <tbody id="csSplitsBody"></tbody>
+        </table>
+      </div>
+
+      <!-- Allocation Summary & Validation Card -->
+      <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:0.9rem 1.1rem;">
+        <div style="display:grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap:0.75rem 1rem; margin-bottom:0.75rem;">
+          <div>
+            <div style="font-size:0.72rem; color:#64748B;">Original CLOSING</div>
+            <div id="csSumOrig" style="font-size:0.98rem; font-weight:800; color:#0F172A; margin-top:2px;">₹0.00</div>
+          </div>
+          <div>
+            <div style="font-size:0.72rem; color:#64748B;">Total Allocated %</div>
+            <div id="csSumPct" style="font-size:0.98rem; font-weight:800; color:#0284C7; margin-top:2px;">0.00%</div>
+          </div>
+          <div>
+            <div style="font-size:0.72rem; color:#64748B;">Total Allocated Amount</div>
+            <div id="csSumAmt" style="font-size:0.98rem; font-weight:800; color:#0F172A; margin-top:2px;">₹0.00</div>
+          </div>
+          <div>
+            <div style="font-size:0.72rem; color:#64748B;">Remaining Unallocated</div>
+            <div id="csSumRem" style="font-size:0.98rem; font-weight:800; color:#64748B; margin-top:2px;">₹0.00</div>
+          </div>
+        </div>
+        <div id="csValidationBanner" style="padding:0.55rem 0.85rem; border-radius:6px; font-size:0.8rem; font-weight:700;"></div>
+      </div>
+    </div>
+
+    <div class="c360-modal-footer">
+      <button type="button" class="c360-btn-secondary" onclick="tbDesk.closeCostingSplitModal()">Cancel</button>
+      <button type="button" class="c360-btn-primary" id="btnSaveCostingSplitModal" style="background:#059669; border-color:#059669;" onclick="tbDesk.saveCostingSplitModal()">
+        Save Allocation
+      </button>
+    </div>
+  </div>
 </div>
 
 <!-- MODAL: SIX-MASTER ACCOUNT MAPPING & MULTI-SPLIT ALLOCATOR -->

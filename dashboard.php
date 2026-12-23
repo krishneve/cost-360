@@ -69,6 +69,8 @@ if ($currentPage === 'users') {
     $activeMenuName = 'Schedule III Group Master';
 } elseif ($currentPage === 'costing-basis') {
     $activeMenuName = 'Costing Basis Master';
+} elseif ($currentPage === 'costing-allocation') {
+    $activeMenuName = 'Costing Allocation';
 }
 
 /*
@@ -258,6 +260,8 @@ if (!function_exists('formatMenuRouteUrl')) {
             'master-management/mis-master'           => 'mis-master.php',
             'master-management/schedule-iii-groups'  => 'schedule-iii-groups.php',
             'master-management/costing-basis'        => 'costing-basis.php',
+            'master-management/costing-allocation'   => 'costing-allocation.php',
+            'costing-allocation'                     => 'costing-allocation.php',
             'mis-master'                             => 'mis-master.php',
             'schedule-iii-groups'                    => 'schedule-iii-groups.php',
             'costing-basis'                          => 'costing-basis.php',
@@ -1410,6 +1414,8 @@ if (!function_exists('formatMenuRouteUrl')) {
                       } elseif ($currentPage === 'schedule-iii-groups' && ($menuCode === 'SCHEDULE_III_GROUP_MASTER' || strpos($nodeRoute, 'schedule-iii-groups') !== false)) {
                           $isActive = true;
                       } elseif ($currentPage === 'costing-basis' && ($menuCode === 'COSTING_BASIS_MASTER' || strpos($nodeRoute, 'costing-basis') !== false)) {
+                          $isActive = true;
+                      } elseif ($currentPage === 'costing-allocation' && ($menuCode === 'COSTING_ALLOCATION' || strpos($nodeRoute, 'costing-allocation') !== false)) {
                           $isActive = true;
                       }
                   }
@@ -3784,6 +3790,9 @@ if (!function_exists('formatMenuRouteUrl')) {
 
       <?php elseif ($currentPage === 'mis-master' || $currentPage === 'schedule-iii-groups' || $currentPage === 'costing-basis'): ?>
         <?php include __DIR__ . '/views/classification_masters_view.php'; ?>
+
+      <?php elseif ($currentPage === 'costing-allocation'): ?>
+        <?php include __DIR__ . '/views/costing_allocation_view.php'; ?>
 
       <?php elseif ($currentPage === 'tb-mapping'): ?>
         <!-- ============================================================

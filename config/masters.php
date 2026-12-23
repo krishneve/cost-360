@@ -226,8 +226,61 @@ function ensureCustomerMappingTablesExist(PDO $custPdo): void {
         }
     }
 
+    // Apply Migration 013 (approval_status, suggestion_metadata, is_manually_modified, allocations, history)
+    $m13Chk = (int)$custPdo->query("
+        SELECT COUNT(*) FROM information_schema.tables
+        WHERE table_schema = 'public'
+          AND table_name IN ('trial_balance_cost_centre_allocations', 'trial_balance_mapping_history')
+    ")->fetchColumn();
+    if ($m13Chk < 2) {
+        $custPdo->exec("SELECT pg_advisory_lock(8810124)");
+        try {
+            $custPdo->exec("
+                ALTER TABLE public.trial_balance_mappings
+                    ADD COLUMN IF NOT EXISTS approval_status      VARCHAR(50) NOT NULL DEFAULT 'Draft',
+                    ADD COLUMN IF NOT EXISTS suggestion_metadata  JSONB,
+                    ADD COLUMN IF NOT EXISTS is_manually_modified BOOLEAN NOT NULL DEFAULT FALSE;
+                CREATE INDEX IF NOT EXISTS idx_tbm_approval_status ON public.trial_balance_mappings (approval_status);
+                CREATE TABLE IF NOT EXISTS public.trial_balance_cost_centre_allocations (
+                    allocation_id         BIGSERIAL PRIMARY KEY,
+                    mapping_id            BIGINT NOT NULL REFERENCES public.trial_balance_mappings(id) ON DELETE CASCADE,
+                    cost_centre_global_id BIGINT NOT NULL,
+                    allocation_percentage NUMERIC(7,4) NOT NULL CHECK (allocation_percentage > 0 AND allocation_percentage <= 100),
+                    allocated_amount      NUMERIC(18,4) NOT NULL DEFAULT 0,
+                    created_at            TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    created_by            BIGINT,
+                    updated_at            TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_by            BIGINT,
+                    CONSTRAINT uq_tb_cc_alloc_mapping_cc UNIQUE (mapping_id, cost_centre_global_id)
+                );
+                CREATE TABLE IF NOT EXISTS public.trial_balance_mapping_history (
+                    history_id     BIGSERIAL PRIMARY KEY,
+                    mapping_id     BIGINT,
+                    tb_id          BIGINT,
+                    acc_code       VARCHAR(100) NOT NULL,
+                    company_code   VARCHAR(100) NOT NULL,
+                    division_code  VARCHAR(100),
+                    location_code  VARCHAR(100),
+                    period_id      BIGINT,
+                    master_type    VARCHAR(60) NOT NULL,
+                    previous_value TEXT,
+                    new_value      TEXT,
+                    action         VARCHAR(50) NOT NULL,
+                    reason         TEXT,
+                    changed_by     BIGINT,
+                    changed_at     TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE INDEX IF NOT EXISTS idx_tb_hist_comp_acc ON public.trial_balance_mapping_history (company_code, acc_code);
+            ");
+        } finally {
+            $custPdo->exec("SELECT pg_advisory_unlock(8810124)");
+        }
+    }
+
     if (function_exists('ensureCustomerObjectPrivileges')) {
         ensureCustomerObjectPrivileges($custPdo, 'trial_balance_mappings');
+        ensureCustomerObjectPrivileges($custPdo, 'trial_balance_cost_centre_allocations');
+        ensureCustomerObjectPrivileges($custPdo, 'trial_balance_mapping_history');
         ensureCustomerObjectPrivileges($custPdo, 'saved_mappings');
     }
 
@@ -1869,9 +1922,6 @@ function validateCustomerClassificationMasters(
         if ($allocReq && ($allocMeth === '' || strcasecmp($allocMeth, 'Not applicable') === 0)) {
             throw new MasterValidationException("Costing Basis '{$cb['code']}' requires allocation but has no valid Allocation Method configured.", 'costing_basis_id');
         }
-        if (($isBs || $isRev) && (!empty($cb['include_in_product_cost']) || strcasecmp((string)($cb['cost_nature'] ?? ''), 'Direct') === 0)) {
-            throw new MasterValidationException("{$cat} account cannot be mapped to Direct / Product Cost Costing Basis '{$cb['code']} — {$cb['name']}'.", 'costing_basis_id');
-        }
     }
 
     return [
@@ -3457,13 +3507,6 @@ function validateCostCenterAllocations(PDO $globalPdo, array $allocations, array
             if (!$exp || strtoupper((string)($exp['status'] ?? '')) !== 'ACTIVE') {
                 throw new MasterValidationException("Specified Global Nature of Expense (ID {$expId}) is not active or does not exist.", 'expense_id');
             }
-            if ($isBsAcc) {
-                throw new MasterValidationException("Nature of Expense ('{$exp['expense_code']} — {$exp['nature_of_expense']}') is not applicable to Balance Sheet account ('{$tbCat}').", 'expense_id');
-            }
-            $expCatLower = strtolower(trim((string)($exp['expense_category'] ?? '')));
-            if ($isRevAcc && $expCatLower !== '' && preg_match('/material|labor|labour|overhead|expense|depreciation|finance|operating cost/i', $expCatLower)) {
-                throw new MasterValidationException("Expense-category Nature ('{$exp['expense_code']} — {$exp['expense_category']}') cannot be assigned to Revenue / Income account ('{$tbCat}').", 'expense_id');
-            }
         }
 
         if ($misId || $sch3Id || $cbId) {
@@ -3778,7 +3821,7 @@ function saveTrialBalanceAccountMapping(PDO $custPdo, array $data, array $userCo
     // Load current active rows in this exact scope to support independent/partial editing cleanly
     $existingStmt = $custPdo->prepare("
         SELECT id, pl_group_id, cost_center_id, expense_id, mis_master_id, schedule_iii_group_id, costing_basis_id,
-               allocation_ratio, allocation_percentage, allocated_amount, notes
+               allocation_ratio, allocation_percentage, allocated_amount, notes, approval_status
         FROM public.trial_balance_mappings
         WHERE LOWER(company_code) = LOWER(:comp)
           AND UPPER(acc_code) = UPPER(:acc)
@@ -3953,7 +3996,8 @@ function saveTrialBalanceAccountMapping(PDO $custPdo, array $data, array $userCo
                 pl_group_id, cost_center_id, expense_id,
                 mis_master_id, schedule_iii_group_id, costing_basis_id,
                 allocation_ratio, allocation_percentage, allocated_amount,
-                mapping_status, version, effective_from, notes, is_active,
+                mapping_status, approval_status, suggestion_metadata, is_manually_modified,
+                version, effective_from, notes, is_active,
                 created_by, updated_by, created_at, updated_at
             ) VALUES (
                 :cust, :comp, :div, :loc,
@@ -3961,11 +4005,34 @@ function saveTrialBalanceAccountMapping(PDO $custPdo, array $data, array $userCo
                 :pl_id, :cc_id, :exp_id,
                 :mis_id, :sch3_id, :cb_id,
                 :ratio, :pct, :amt,
-                :mstat, :ver, CURRENT_DATE, :notes, TRUE,
+                :mstat, :apstat, :smeta::jsonb, :mmod,
+                :ver, CURRENT_DATE, :notes, TRUE,
                 :uid, :uid, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-            )
+            ) RETURNING id
         ");
 
+        $allocInsStmt = $custPdo->prepare("
+            INSERT INTO public.trial_balance_cost_centre_allocations (
+                mapping_id, cost_centre_global_id, allocation_percentage, allocated_amount,
+                created_by, updated_by, created_at, updated_at
+            ) VALUES (
+                :mid, :ccid, :pct, :amt, :uid, :uid, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+            )
+            ON CONFLICT (mapping_id, cost_centre_global_id) DO UPDATE SET
+                allocation_percentage = EXCLUDED.allocation_percentage,
+                allocated_amount      = EXCLUDED.allocated_amount,
+                updated_by            = EXCLUDED.updated_by,
+                updated_at            = CURRENT_TIMESTAMP
+        ");
+
+        $reqApprovalStatus = trim((string)($data['approval_status'] ?? ($reqStatus === 'Pending' ? 'Pending Approval' : 'Draft')));
+        if (!in_array($reqApprovalStatus, ['Unmapped', 'Suggested', 'Draft', 'Pending Approval', 'Approved', 'Rejected'], true)) {
+            $reqApprovalStatus = 'Draft';
+        }
+        $suggMetaJson = !empty($data['suggestion_metadata']) ? json_encode($data['suggestion_metadata']) : null;
+        $isManMod = !empty($data['is_manually_modified']) ? 'true' : 'false';
+
+        $insertedMappingIds = [];
         foreach ($validatedAllocations as $va) {
             $insStmt->execute([
                 ':cust'    => $customerCode !== '' ? $customerCode : null,
@@ -3986,10 +4053,67 @@ function saveTrialBalanceAccountMapping(PDO $custPdo, array $data, array $userCo
                 ':pct'     => $va['allocation_percentage'],
                 ':amt'     => $va['allocated_amount'],
                 ':mstat'   => $reqStatus,
+                ':apstat'  => $reqApprovalStatus,
+                ':smeta'   => $suggMetaJson,
+                ':mmod'    => $isManMod,
                 ':ver'     => $nextVersion,
                 ':notes'   => $va['notes'],
                 ':uid'     => $userId > 0 ? $userId : null
             ]);
+            $newMappingId = (int)$insStmt->fetchColumn();
+            $insertedMappingIds[] = $newMappingId;
+
+            if (!empty($va['cost_center_id']) && (int)$va['cost_center_id'] > 0) {
+                $allocInsStmt->execute([
+                    ':mid'  => $newMappingId,
+                    ':ccid' => (int)$va['cost_center_id'],
+                    ':pct'  => (float)($va['allocation_percentage'] ?? 100.0),
+                    ':amt'  => (float)($va['allocated_amount'] ?? 0.0),
+                    ':uid'  => $userId > 0 ? $userId : null,
+                ]);
+            }
+        }
+
+        // Write immutable field-level change records into trial_balance_mapping_history
+        $firstNew = $validatedAllocations[0] ?? [];
+        $firstMappingId = $insertedMappingIds[0] ?? null;
+        $trackedMasters = [
+            'pl_group'           => 'pl_group_id',
+            'cost_center'        => 'cost_center_id',
+            'nature_of_expense'  => 'expense_id',
+            'mis_master'         => 'mis_master_id',
+            'schedule_iii_group' => 'schedule_iii_group_id',
+            'costing_basis'      => 'costing_basis_id',
+        ];
+        $histStmt = $custPdo->prepare("
+            INSERT INTO public.trial_balance_mapping_history (
+                mapping_id, tb_id, acc_code, company_code, division_code, location_code, period_id,
+                master_type, previous_value, new_value, action, reason, changed_by, changed_at
+            ) VALUES (
+                :mid, :tbid, :acc, :comp, :div, :loc, :pid,
+                :mtype, :pval, :nval, :act, :rsn, :uid, CURRENT_TIMESTAMP
+            )
+        ");
+        foreach ($trackedMasters as $mType => $colKey) {
+            $oldV = isset($existingFirst[$colKey]) && $existingFirst[$colKey] !== null ? (string)$existingFirst[$colKey] : null;
+            $newV = isset($firstNew[$colKey]) && $firstNew[$colKey] !== null ? (string)$firstNew[$colKey] : null;
+            if ($oldV !== $newV || empty($existingFirst)) {
+                $histStmt->execute([
+                    ':mid'   => $firstMappingId,
+                    ':tbid'  => $tbId,
+                    ':acc'   => $accCode,
+                    ':comp'  => $companyCode,
+                    ':div'   => $divisionCode !== '' ? $divisionCode : null,
+                    ':loc'   => $targetLocationCode,
+                    ':pid'   => $periodId,
+                    ':mtype' => $mType,
+                    ':pval'  => $oldV,
+                    ':nval'  => $newV,
+                    ':act'   => empty($existingFirst) ? 'CREATE' : 'UPDATE',
+                    ':rsn'   => $notes !== '' ? $notes : null,
+                    ':uid'   => $userId > 0 ? $userId : null,
+                ]);
+            }
         }
 
         $custPdo->commit();
@@ -4106,6 +4230,69 @@ function bulkSaveTrialBalanceMappings(PDO $custPdo, array $items, array $templat
 }
 
 /**
+ * Saves an array of row-wise inline edits (each row has its own independent 6-master selections).
+ */
+function bulkSaveInlineRowMappings(PDO $custPdo, array $rows, array $userContext): array {
+    ensureMasterManagementTablesExist($custPdo);
+    if (empty($rows)) {
+        throw new InvalidArgumentException("No modified rows provided to save.");
+    }
+
+    $globalPdo = getDbConnection();
+    $preloadedGlobalMaps = fetchGlobalMasterLookupMaps($globalPdo);
+    $preloadedClsMaps    = fetchGlobalClassificationLookupMaps($globalPdo, '');
+
+    $results = [];
+    $successCount = 0;
+    $failureCount = 0;
+
+    foreach ($rows as $idx => $row) {
+        $accCode = strtoupper(trim((string)($row['acc_code'] ?? '')));
+        if ($accCode === '') {
+            $failureCount++;
+            $results[] = ['row' => $idx + 1, 'acc_code' => '', 'status' => 'FAILED', 'message' => 'Missing acc_code.'];
+            continue;
+        }
+        try {
+            $payload = array_merge($row, [
+                'partial_update'         => true,
+                'allow_overwrite'        => true,
+                'is_manually_modified'   => $row['is_manually_modified'] ?? true,
+                '_preloaded_global_maps' => $preloadedGlobalMaps,
+                '_preloaded_cls_maps'    => $preloadedClsMaps,
+            ]);
+            $res = saveTrialBalanceAccountMapping($custPdo, $payload, $userContext);
+            $successCount++;
+            $results[] = [
+                'row'            => $idx + 1,
+                'acc_code'       => $accCode,
+                'status'         => 'SUCCESS',
+                'mapping_status' => $res['mapping_status'] ?? 'Mapped',
+                'version'        => $res['version'] ?? 1,
+                'message'        => $res['message'] ?? 'Saved',
+            ];
+        } catch (Throwable $e) {
+            $failureCount++;
+            $results[] = [
+                'row'      => $idx + 1,
+                'acc_code' => $accCode,
+                'status'   => 'FAILED',
+                'message'  => $e->getMessage(),
+            ];
+        }
+    }
+
+    return [
+        'success'       => ($failureCount === 0 || $successCount > 0),
+        'total_items'   => count($rows),
+        'success_count' => $successCount,
+        'failure_count' => $failureCount,
+        'results'       => $results,
+        'message'       => "Inline bulk save: {$successCount} saved, {$failureCount} failed.",
+    ];
+}
+
+/**
  * Transitions mapping review status ('Pending' <-> 'Mapped') within existing CHECK constraint
  * and writes audit details to Global DB.
  */
@@ -4126,6 +4313,7 @@ function reviewTrialBalanceMapping(PDO $custPdo, array $data, array $userContext
     }
 
     $targetStatus = ($decision === 'approve') ? 'Mapped' : 'Pending';
+    $targetApprovalStatus = ($decision === 'approve') ? 'Approved' : (($decision === 'reject') ? 'Rejected' : 'Pending Approval');
     $isPlant = ($locRaw !== '' && strcasecmp($locRaw, 'COMPANY') !== 0 && strcasecmp($locRaw, 'DEFAULT') !== 0);
     $scopeWhere = $isPlant
         ? "UPPER(TRIM(location_code)) = UPPER(:loc)"
@@ -4134,6 +4322,7 @@ function reviewTrialBalanceMapping(PDO $custPdo, array $data, array $userContext
     $sql = "
         UPDATE public.trial_balance_mappings
         SET mapping_status = :mstat,
+            approval_status = :apstat,
             notes = CASE WHEN :rnote != '' THEN TRIM(BOTH ' ' FROM COALESCE(notes, '') || ' | [Review: ' || :rnote || ']') ELSE notes END,
             updated_at = CURRENT_TIMESTAMP,
             updated_by = :uid
@@ -4144,11 +4333,12 @@ function reviewTrialBalanceMapping(PDO $custPdo, array $data, array $userContext
     ";
     $stmt = $custPdo->prepare($sql);
     $params = [
-        ':mstat' => $targetStatus,
-        ':rnote' => $reviewNote,
-        ':uid'   => $userId > 0 ? $userId : null,
-        ':comp'  => $companyCode,
-        ':acc'   => $accCode
+        ':mstat'  => $targetStatus,
+        ':apstat' => $targetApprovalStatus,
+        ':rnote'  => $reviewNote,
+        ':uid'    => $userId > 0 ? $userId : null,
+        ':comp'   => $companyCode,
+        ':acc'    => $accCode
     ];
     if ($isPlant) $params[':loc'] = $locRaw;
     $stmt->execute($params);
@@ -4157,6 +4347,24 @@ function reviewTrialBalanceMapping(PDO $custPdo, array $data, array $userContext
     if ($affected === 0) {
         throw new RuntimeException("No active mapping found for Account '{$accCode}' in this scope to review.");
     }
+
+    // Record immutable approval/rejection event in trial_balance_mapping_history
+    try {
+        $custPdo->prepare("
+            INSERT INTO public.trial_balance_mapping_history (
+                acc_code, company_code, location_code, master_type,
+                previous_value, new_value, action, reason, changed_by, changed_at
+            ) VALUES (?, ?, ?, 'approval', NULL, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ")->execute([
+            $accCode,
+            $companyCode,
+            $isPlant ? strtoupper($locRaw) : null,
+            $targetApprovalStatus,
+            strtoupper($decision),
+            $reviewNote !== '' ? $reviewNote : null,
+            $userId > 0 ? $userId : null
+        ]);
+    } catch (Throwable $he) {}
 
     $auditAction = ($decision === 'approve') ? 'APPROVE_TB_MAPPING' : 'RETURN_TB_MAPPING_FOR_REVIEW';
     logMasterAudit($auditAction, 'trial_balance_mappings', $accCode, [
