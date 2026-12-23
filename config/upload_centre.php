@@ -5687,45 +5687,37 @@ function getPredefinedTableSchema(string $tableName): ?string {
 
                 CREATE TABLE IF NOT EXISTS public.routing (
 
-                    id                  BIGSERIAL PRIMARY KEY,
+                    id            BIGSERIAL PRIMARY KEY,
 
-                    customer_code       VARCHAR(100),
+                    company_code  VARCHAR(100),
 
-                    company_code        VARCHAR(100),
+                    division_code VARCHAR(100),
 
-                    division_code       VARCHAR(100),
+                    location_code VARCHAR(100),
 
-                    location_code       VARCHAR(100),
+                    product_code  VARCHAR(100),
 
-                    product_code        VARCHAR(100) NOT NULL,
+                    item_no       VARCHAR(100),
 
-                    item_code           VARCHAR(100),
+                    item_code     VARCHAR(100),
 
-                    cc_code             VARCHAR(100) NOT NULL,
+                    item_desc     TEXT,
 
-                    machine_code        VARCHAR(100),
+                    op_no         INT,
 
-                    std_machine_hrs     NUMERIC(15,5) DEFAULT 0,
+                    op_name       VARCHAR(255),
 
-                    std_labour_hrs      NUMERIC(15,5) DEFAULT 0,
+                    op_time       NUMERIC(12,4),
 
-                    std_machine_hr_rate NUMERIC(15,4) DEFAULT 0,
+                    plant_name    VARCHAR(255),
 
-                    std_labour_rate     NUMERIC(15,4) DEFAULT 0,
+                    created_at    TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
 
-                    std_conversion_cost NUMERIC(15,4) DEFAULT 0,
+                    created_by    BIGINT,
 
-                    operation_seq       INT DEFAULT 1,
+                    modified_at   TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
 
-                    status              VARCHAR(50) DEFAULT 'Active',
-
-                    created_at          TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-
-                    created_by          BIGINT,
-
-                    modified_at         TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-
-                    modified_by         BIGINT
+                    modified_by   BIGINT
 
                 );
 
@@ -6440,15 +6432,17 @@ function ensureTargetTableExistsInCustomerDb(PDO $custPdo, string $tableName): b
 
             $colsToAdd = [
 
-                'product_code VARCHAR(100)', 'item_code VARCHAR(100)', 'cc_code VARCHAR(100)',
+                'company_code VARCHAR(100)', 'division_code VARCHAR(100)', 'location_code VARCHAR(100)',
 
-                'machine_code VARCHAR(100)', 'std_machine_hrs NUMERIC(15,5) DEFAULT 0',
+                'product_code VARCHAR(100)', 'item_no VARCHAR(100)', 'item_code VARCHAR(100)',
 
-                'std_labour_hrs NUMERIC(15,5) DEFAULT 0', 'std_machine_hr_rate NUMERIC(15,4) DEFAULT 0',
+                'item_desc TEXT', 'op_no INT', 'op_name VARCHAR(255)',
 
-                'std_labour_rate NUMERIC(15,4) DEFAULT 0', 'std_conversion_cost NUMERIC(15,4) DEFAULT 0',
+                'op_time NUMERIC(12,4)', 'plant_name VARCHAR(255)',
 
-                'operation_seq INT DEFAULT 1', 'period_id BIGINT', 'period_code VARCHAR(100)'
+                'created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP', 'created_by BIGINT',
+
+                'modified_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP', 'modified_by BIGINT'
 
             ];
 

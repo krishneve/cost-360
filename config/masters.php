@@ -800,11 +800,23 @@ function deleteCostCenter(PDO $custPdo, int $id, array $userContext, bool $force
     $refStmt->execute([':id' => $id]);
     $refCount = (int)$refStmt->fetchColumn();
 
-    // Check references in routing / material_transaction
+    // Check references in routing if legacy cc_code column exists
     $ccCode = $existing['cc_code'];
-    $rStmt = $custPdo->prepare("SELECT COUNT(*) FROM public.routing WHERE cc_code = :code");
-    $rStmt->execute([':code' => $ccCode]);
-    $routingCount = (int)$rStmt->fetchColumn();
+    $routingCount = 0;
+    try {
+        $hasRoutingCc = $custPdo->query("
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'routing' AND column_name = 'cc_code'
+            LIMIT 1
+        ")->fetchColumn();
+        if ($hasRoutingCc) {
+            $rStmt = $custPdo->prepare("SELECT COUNT(*) FROM public.routing WHERE cc_code = :code");
+            $rStmt->execute([':code' => $ccCode]);
+            $routingCount = (int)$rStmt->fetchColumn();
+        }
+    } catch (Throwable $e) {
+        $routingCount = 0;
+    }
 
     $totalRefs = $refCount + $routingCount;
 

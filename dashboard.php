@@ -69,6 +69,10 @@ if ($currentPage === 'users') {
     $activeMenuName = 'Schedule III Group Master';
 } elseif ($currentPage === 'costing-basis') {
     $activeMenuName = 'Costing Basis Master';
+} elseif ($currentPage === 'routing') {
+    $activeMenuName = 'Routing Master';
+} elseif ($currentPage === 'flat-bom') {
+    $activeMenuName = 'Flat BOM Master';
 }
 
 /*
@@ -255,6 +259,8 @@ if (!function_exists('formatMenuRouteUrl')) {
             'master-management/cost-centers'         => 'cost-centers.php',
             'master-management/nature-of-expenses'   => 'nature-of-expenses.php',
             'master-management/tb-mapping'           => 'tb-mapping.php',
+            'master-management/routing'              => 'routing-master.php',
+            'master-management/flat-bom'             => 'flat-bom.php',
             'master-management/mis-master'           => 'mis-master.php',
             'master-management/schedule-iii-groups'  => 'schedule-iii-groups.php',
             'master-management/costing-basis'        => 'costing-basis.php',
@@ -265,6 +271,9 @@ if (!function_exists('formatMenuRouteUrl')) {
             'cost-centers'                           => 'cost-centers.php',
             'nature-of-expenses'                     => 'nature-of-expenses.php',
             'tb-mapping'                             => 'tb-mapping.php',
+            'routing-master'                         => 'routing-master.php',
+            'routing'                                => 'routing-master.php',
+            'flat-bom'                               => 'flat-bom.php',
         ];
 
         if (isset($routeMap[$lower])) {
@@ -1410,6 +1419,10 @@ if (!function_exists('formatMenuRouteUrl')) {
                       } elseif ($currentPage === 'schedule-iii-groups' && ($menuCode === 'SCHEDULE_III_GROUP_MASTER' || strpos($nodeRoute, 'schedule-iii-groups') !== false)) {
                           $isActive = true;
                       } elseif ($currentPage === 'costing-basis' && ($menuCode === 'COSTING_BASIS_MASTER' || strpos($nodeRoute, 'costing-basis') !== false)) {
+                          $isActive = true;
+                      } elseif ($currentPage === 'routing' && ($menuCode === 'ROUTING_MASTER' || strpos($nodeRoute, 'routing') !== false)) {
+                          $isActive = true;
+                      } elseif ($currentPage === 'flat-bom' && ($menuCode === 'FLAT_BOM_MASTER' || strpos($nodeRoute, 'flat-bom') !== false)) {
                           $isActive = true;
                       }
                   }
@@ -3790,6 +3803,18 @@ if (!function_exists('formatMenuRouteUrl')) {
              TRIAL BALANCE MAPPING INTEGRATION WORKSPACE (PHASE 2)
              ============================================================ -->
         <?php include __DIR__ . '/views/tb_mapping_view.php'; ?>
+
+      <?php elseif ($currentPage === 'routing'): ?>
+        <!-- ============================================================
+             ROUTING MASTER MODULE
+             ============================================================ -->
+        <?php include __DIR__ . '/views/routing_master_view.php'; ?>
+
+      <?php elseif ($currentPage === 'flat-bom'): ?>
+        <!-- ============================================================
+             FLAT BOM MASTER MODULE
+             ============================================================ -->
+        <?php include __DIR__ . '/views/flat_bom_view.php'; ?>
 
       <?php elseif ($currentPage === 'masters'): ?>
         <!-- ============================================================
