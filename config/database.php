@@ -428,10 +428,139 @@ if (!function_exists('getCustomerDbConnection')) {
     }
 }
 
+if (!function_exists('ensureCustomerSalesTableExists')) {
+    /**
+     * Idempotently ensures the `public.sales` table and its indexes exist inside a
+     * customer-specific database (never the central platform database), and applies
+     * least-privilege grants to the configured app role / cost360_dev.
+     *
+     * Executes `database/migrations/013_customer_sales_table.sql`.
+     *
+     * @param PDO $custPdo Customer database PDO instance
+     * @return void
+     */
+    function ensureCustomerSalesTableExists(PDO $custPdo): void {
+        $cfg = resolveDbEnvConfig();
+        $centralDb = strtolower(trim((string)($cfg['dbname'] ?? '')));
+        $currentDb = strtolower(trim((string)$custPdo->query("SELECT current_database()")->fetchColumn()));
+
+        if (
+            $currentDb === '' ||
+            ($centralDb !== '' && $currentDb === $centralDb) ||
+            in_array($currentDb, ['postgres', 'template0', 'template1', 'cost360-local', 'cost360-neon-local'], true)
+        ) {
+            throw new RuntimeException("Refusing to provision customer table 'sales' in central/system database '{$currentDb}'.");
+        }
+
+        $migrationFile = __DIR__ . '/../database/migrations/013_customer_sales_table.sql';
+        if (!is_file($migrationFile)) {
+            throw new RuntimeException("Missing migration file: {$migrationFile}");
+        }
+
+        $sql = file_get_contents($migrationFile);
+        if ($sql === false || trim($sql) === '') {
+            throw new RuntimeException("Unable to read migration file: {$migrationFile}");
+        }
+
+        $custPdo->exec($sql);
+
+        // Apply idempotent numeric precision enhancement (018) so newly provisioned DBs get NUMERIC(20,6)/(12,6)
+        $precisionMigrationFile = __DIR__ . '/../database/migrations/018_sales_numeric_precision_enhancement.sql';
+        if (is_file($precisionMigrationFile)) {
+            $precisionSql = file_get_contents($precisionMigrationFile);
+            if ($precisionSql !== false && trim($precisionSql) !== '') {
+                $custPdo->exec($precisionSql);
+            }
+        }
+
+        // Apply least-privilege grants for the active DB user and cost360_dev (if present)
+        if (function_exists('ensureCustomerObjectPrivileges')) {
+            $rolesToGrant = array_unique(array_filter([
+                trim((string)($cfg['user'] ?? '')),
+                'cost360_dev',
+            ]));
+            foreach ($rolesToGrant as $role) {
+                if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $role)) {
+                    continue;
+                }
+                try {
+                    $chkRole = $custPdo->prepare("SELECT 1 FROM pg_roles WHERE rolname = :r LIMIT 1");
+                    $chkRole->execute([':r' => $role]);
+                    if ($chkRole->fetchColumn()) {
+                        ensureCustomerObjectPrivileges($custPdo, 'sales', $role);
+                    }
+                } catch (Throwable $re) {
+                    error_log("Customer sales privilege check note ({$currentDb}, {$role}): " . $re->getMessage());
+                }
+            }
+        }
+    }
+}
+
+if (!function_exists('ensureCustomerProductMasterTableExists')) {
+    /**
+     * Idempotently ensures the `public.product_master` table, required columns,
+     * and lookup index exist inside a customer-specific database (never the
+     * central platform database), and applies least-privilege grants.
+     *
+     * Executes `database/migrations/016_customer_product_master_table.sql`.
+     *
+     * @param PDO $custPdo Customer database PDO instance
+     * @return void
+     */
+    function ensureCustomerProductMasterTableExists(PDO $custPdo): void {
+        $cfg = resolveDbEnvConfig();
+        $centralDb = strtolower(trim((string)($cfg['dbname'] ?? '')));
+        $currentDb = strtolower(trim((string)$custPdo->query("SELECT current_database()")->fetchColumn()));
+
+        if (
+            $currentDb === '' ||
+            ($centralDb !== '' && $currentDb === $centralDb) ||
+            in_array($currentDb, ['postgres', 'template0', 'template1', 'cost360-local', 'cost360-neon-local'], true)
+        ) {
+            throw new RuntimeException("Refusing to provision customer table 'product_master' in central/system database '{$currentDb}'.");
+        }
+
+        $migrationFile = __DIR__ . '/../database/migrations/016_customer_product_master_table.sql';
+        if (!is_file($migrationFile)) {
+            throw new RuntimeException("Missing migration file: {$migrationFile}");
+        }
+
+        $sql = file_get_contents($migrationFile);
+        if ($sql === false || trim($sql) === '') {
+            throw new RuntimeException("Unable to read migration file: {$migrationFile}");
+        }
+
+        $custPdo->exec($sql);
+
+        if (function_exists('ensureCustomerObjectPrivileges')) {
+            $rolesToGrant = array_unique(array_filter([
+                trim((string)($cfg['user'] ?? '')),
+                'cost360_dev',
+            ]));
+            foreach ($rolesToGrant as $role) {
+                if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $role)) {
+                    continue;
+                }
+                try {
+                    $chkRole = $custPdo->prepare("SELECT 1 FROM pg_roles WHERE rolname = :r LIMIT 1");
+                    $chkRole->execute([':r' => $role]);
+                    if ($chkRole->fetchColumn()) {
+                        ensureCustomerObjectPrivileges($custPdo, 'product_master', $role);
+                    }
+                } catch (Throwable $re) {
+                    error_log("Customer product_master privilege check note ({$currentDb}, {$role}): " . $re->getMessage());
+                }
+            }
+        }
+    }
+}
+
 if (!function_exists('provisionCustomerDatabase')) {
     /**
      * Provisions a dedicated Customer Database for a given customer_id.
-     * The customer database remains completely empty initially (no business tables or schemas created).
+     * Configures least-privilege ACLs and provisions the baseline `public.sales` table
+     * (other Upload Centre canonical tables remain created on-demand).
      * Records/updates the mapping in customer_databases table in the Global DB.
      *
      * @param PDO|int $globalPdoOrCustomerId
@@ -469,13 +598,18 @@ if (!function_exists('provisionCustomerDatabase')) {
                 $globalPdo->exec("CREATE DATABASE \"{$dbName}\"");
             }
 
-            // 2. Database remains empty of business tables initially; initialize least-privilege ACLs & default privileges
+            // 2. Initialize least-privilege ACLs & default privileges, then provision baseline customer tables
             $permInitResult = null;
+            $provisionedTables = [];
             try {
                 $newCustPdo = getCustomerDbConnection($dbName);
                 $permInitResult = initializeCustomerDbPermissions($newCustPdo, $user, ['postgres']);
+                ensureCustomerSalesTableExists($newCustPdo);
+                $provisionedTables[] = 'sales';
+                ensureCustomerProductMasterTableExists($newCustPdo);
+                $provisionedTables[] = 'product_master';
             } catch (Throwable $permEx) {
-                error_log("Customer DB Permission Init Warning ({$dbName}): " . $permEx->getMessage());
+                error_log("Customer DB Init Warning ({$dbName}): " . $permEx->getMessage());
             }
 
             // 3. Update or Insert mapping in customer_databases table in Global DB
@@ -523,9 +657,9 @@ if (!function_exists('provisionCustomerDatabase')) {
                 'customer_id' => $cid,
                 'database_name' => $dbName,
                 'status' => 'Active',
-                'tables' => [],
+                'tables' => $provisionedTables,
                 'permissions' => $permInitResult,
-                'message' => "Customer database '{$dbName}' provisioned successfully with least-privilege permissions (initially empty)."
+                'message' => "Customer database '{$dbName}' provisioned successfully with least-privilege permissions and baseline sales table."
             ];
         } catch (Throwable $e) {
             error_log("Customer Database Provisioning Failure (Customer ID: {$cid}): " . $e->getMessage());

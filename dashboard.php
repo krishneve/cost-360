@@ -69,6 +69,10 @@ if ($currentPage === 'users') {
     $activeMenuName = 'Schedule III Group Master';
 } elseif ($currentPage === 'costing-basis') {
     $activeMenuName = 'Costing Basis Master';
+} elseif ($currentPage === 'sales-master') {
+    $activeMenuName = 'Sales Master';
+} elseif ($currentPage === 'product-master') {
+    $activeMenuName = 'Product Master';
 }
 
 /*
@@ -155,7 +159,7 @@ if (!function_exists('getMenuIconSvg')) {
     function getMenuIconSvg($iconName) {
         $iconMap = [
             'dashboard'  => '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline>',
-            'people'     => '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path>',
+            'people'     => '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path>',
             'settings'   => '<circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>',
             'menu'       => '<line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line>',
             'business'   => '<rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path>',
@@ -258,9 +262,13 @@ if (!function_exists('formatMenuRouteUrl')) {
             'master-management/mis-master'           => 'mis-master.php',
             'master-management/schedule-iii-groups'  => 'schedule-iii-groups.php',
             'master-management/costing-basis'        => 'costing-basis.php',
+            'master-management/sales-master'         => 'sales-master.php',
+            'master-management/product-master'       => 'product-master.php',
             'mis-master'                             => 'mis-master.php',
             'schedule-iii-groups'                    => 'schedule-iii-groups.php',
             'costing-basis'                          => 'costing-basis.php',
+            'sales-master'                           => 'sales-master.php',
+            'product-master'                         => 'product-master.php',
             'pl-groups'                              => 'pl-groups.php',
             'cost-centers'                           => 'cost-centers.php',
             'nature-of-expenses'                     => 'nature-of-expenses.php',
@@ -1411,6 +1419,10 @@ if (!function_exists('formatMenuRouteUrl')) {
                           $isActive = true;
                       } elseif ($currentPage === 'costing-basis' && ($menuCode === 'COSTING_BASIS_MASTER' || strpos($nodeRoute, 'costing-basis') !== false)) {
                           $isActive = true;
+                      } elseif ($currentPage === 'sales-master' && ($menuCode === 'SALES_MASTER' || strpos($nodeRoute, 'sales-master') !== false)) {
+                          $isActive = true;
+                      } elseif ($currentPage === 'product-master' && ($menuCode === 'PRODUCT_MASTER' || strpos($nodeRoute, 'product-master') !== false)) {
+                          $isActive = true;
                       }
                   }
 
@@ -1573,11 +1585,20 @@ if (!function_exists('formatMenuRouteUrl')) {
           <img src="<?php echo $baseUrlPrefix; ?>assets/images/context-switch-icon.png" alt="Switch Context" class="context-user-icon-img" />
           <div class="context-trigger-summary">
             <span class="context-trigger-scope">
-              <?php if ($activeCompanyId === 'ALL' && isPlatformAdmin($user['user_id'])): ?>
-                Global Platform Scope
-              <?php else: ?>
-                <?php echo htmlspecialchars($activeCompanyName ?: 'Select Context'); ?>
-              <?php endif; ?>
+              <?php
+                $hasHeaderCustomer = (!empty($activeCustomerId) && $activeCustomerId !== 'ALL' && is_numeric($activeCustomerId));
+                if ($hasHeaderCustomer && !empty($activeCustomerName) && $activeCustomerName !== 'All Customers') {
+                    if (!empty($activeCompanyName) && $activeCompanyId !== 'ALL' && $activeCompanyName !== 'All Companies') {
+                        echo htmlspecialchars($activeCustomerName . ' · ' . $activeCompanyName);
+                    } else {
+                        echo htmlspecialchars($activeCustomerName);
+                    }
+                } elseif ($activeCompanyId === 'ALL' && isPlatformAdmin($user['user_id'])) {
+                    echo 'Global Platform Scope';
+                } else {
+                    echo htmlspecialchars($activeCompanyName ?: 'Select Context');
+                }
+              ?>
             </span>
             <span class="context-trigger-period-label">
               <?php echo htmlspecialchars($activePeriodName ?: 'Select Period'); ?>
@@ -1839,6 +1860,17 @@ if (!function_exists('formatMenuRouteUrl')) {
               <button class="btn-secondary" id="folderBtn">Select Folder</button>
             </div>
           </div>
+
+          <?php
+            $uploadHasActiveCustomer = (!empty($activeCustomerId) && $activeCustomerId !== 'ALL' && is_numeric($activeCustomerId) && (int)$activeCustomerId > 0);
+          ?>
+          <script>window.C360_UPLOAD_HAS_CUSTOMER = <?php echo $uploadHasActiveCustomer ? 'true' : 'false'; ?>;</script>
+          <?php if (!$uploadHasActiveCustomer): ?>
+            <div style="display: flex; align-items: center; gap: 0.65rem; padding: 0.8rem 1rem; margin-bottom: 1rem; background: #FFFBEB; border: 1.5px solid #FCD34D; border-radius: 8px; color: #92400E; font-size: 0.85rem; font-weight: 600;">
+              <span>⚠️</span>
+              <span>No customer selected. Please select a customer using the Organization Scope selector before uploading or importing files.</span>
+            </div>
+          <?php endif; ?>
 
           <div class="upload-dropzone" id="dropZone">
             <div class="upload-icon-circle">&uarr;</div>
@@ -3784,6 +3816,12 @@ if (!function_exists('formatMenuRouteUrl')) {
 
       <?php elseif ($currentPage === 'mis-master' || $currentPage === 'schedule-iii-groups' || $currentPage === 'costing-basis'): ?>
         <?php include __DIR__ . '/views/classification_masters_view.php'; ?>
+
+      <?php elseif ($currentPage === 'sales-master'): ?>
+        <?php include __DIR__ . '/views/sales_master_view.php'; ?>
+
+      <?php elseif ($currentPage === 'product-master'): ?>
+        <?php include __DIR__ . '/views/product_master_view.php'; ?>
 
       <?php elseif ($currentPage === 'tb-mapping'): ?>
         <!-- ============================================================
@@ -14882,8 +14920,14 @@ if (!function_exists('formatMenuRouteUrl')) {
     window.toggleAddPeriodForm = toggleAddPeriodForm;
     window.submitPopoverNewPeriod = submitPopoverNewPeriod;
   </script>
-  <script src="<?php echo $baseUrlPrefix; ?>assets/js/upload_centre.js?v=<?php echo time(); ?>"></script>
-  <script src="<?php echo $baseUrlPrefix; ?>assets/js/uploaded_data_reports.js?v=<?php echo time(); ?>"></script>
-  <script src="<?php echo $baseUrlPrefix; ?>assets/js/quantity_reco.js?v=<?php echo time(); ?>"></script>
+  <?php if (in_array($currentPage, ['upload', 'history', 'mapping', 'audit'], true)): ?>
+    <script src="<?php echo $baseUrlPrefix; ?>assets/js/upload_centre.js?v=<?php echo time(); ?>"></script>
+  <?php endif; ?>
+  <?php if (in_array($currentPage, ['uploaded-reports', 'reports'], true)): ?>
+    <script src="<?php echo $baseUrlPrefix; ?>assets/js/uploaded_data_reports.js?v=<?php echo time(); ?>"></script>
+  <?php endif; ?>
+  <?php if (in_array($currentPage, ['quantity-reco', 'quantity_reco', 'cost-reco', 'cost_reco'], true)): ?>
+    <script src="<?php echo $baseUrlPrefix; ?>assets/js/quantity_reco.js?v=<?php echo time(); ?>"></script>
+  <?php endif; ?>
 </body>
 </html>

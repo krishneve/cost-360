@@ -168,27 +168,21 @@ if (!function_exists('getUserCustomerDbContext')) {
 
         if (!$customerId || $customerId <= 0) {
 
-            if ($userId > 0 && isPlatformAdmin($userId)) {
-
-                $stmtFirst = $globalPdo->query("SELECT customer_id FROM customers WHERE UPPER(status) = 'ACTIVE' ORDER BY customer_id ASC LIMIT 1");
-
-                $customerId = (int)($stmtFirst->fetchColumn() ?: 1);
-
-            } elseif ($fallbackCustomerId && $fallbackCustomerId > 0) {
+            if ($fallbackCustomerId && $fallbackCustomerId > 0) {
 
                 $customerId = (int)$fallbackCustomerId;
 
-            } elseif ($userId > 0) {
-
-                throw new Exception("Unable to identify customer organization for logged-in user.");
-
             } else {
 
-                $stmtFirst = $globalPdo->query("SELECT customer_id FROM customers WHERE UPPER(status) = 'ACTIVE' ORDER BY customer_id ASC LIMIT 1");
-
-                $customerId = (int)($stmtFirst->fetchColumn() ?: 1);
+                throw new Exception("No active customer selected. Please select a customer before proceeding.");
 
             }
+
+        }
+
+        if ($userId > 0 && function_exists('userCanAccessCustomerDb') && !userCanAccessCustomerDb($userId, $customerId)) {
+
+            throw new Exception("Access Denied: You are not authorized to access the selected customer database.");
 
         }
 
@@ -687,6 +681,52 @@ function getFinalizedCategoryDefinitions(): array {
                 'closing_balance', 'closing_balance_sign_d_c', 'closing_debit_closing_credit',
 
                 'created_at', 'created_by', 'modified_at', 'modified_by'
+
+            ]
+
+        ],
+
+        '10_SALES' => [
+
+            'key'             => '10_SALES',
+
+            'dataset_type'    => 'TRANSACTION',
+
+            'name'            => 'Sales',
+
+            'sheet_name'      => '', // Intentionally empty: Sales requires manual worksheet selection
+
+            'group_code'      => 'SALES',
+
+            'group_name'      => 'Sales',
+
+            'target_table'    => 'sales',
+
+            'business_key'    => [], // Multiple invoice line items share inv_no; never deduplicate on inv_no
+
+            'required_fields' => [], // All 24 business columns are nullable per Phase 1 schema
+
+            'numeric_fields'  => [
+
+                'iqtyout', 'irate', 'disc',
+
+                'invoice_amt', 'iamount', 'tool_cost', 'transport_cost',
+
+                'cgst_rt', 'cgst_amt', 'sgst_rate', 'sgst_amt', 'igst_rt', 'igst_amt'
+
+            ],
+
+            'date_fields'     => ['inv_dt'],
+
+            'headers'         => [
+
+                'inv_no', 'inv_dt', 'customer', 'gst_no', 'staten', 'iname', 'hscode',
+
+                'iqtyout', 'unit', 'irate', 'disc', 'invoice_amt', 'iamount', 'tool_cost',
+
+                'cgst_rt', 'cgst_amt', 'sgst_rate', 'sgst_amt', 'igst_rt', 'igst_amt',
+
+                'transport_cost', 'sales_type', 'cpartno', 'fg_code'
 
             ]
 
@@ -1245,6 +1285,10 @@ function parseXlsxSheetRows(string $filePath, string $targetSheetName, ?int $max
 
     $rows = [];
 
+    $rowNumbers = [];
+
+    $emptyRowsCount = 0;
+
     $headers = [];
 
 
@@ -1253,7 +1297,7 @@ function parseXlsxSheetRows(string $filePath, string $targetSheetName, ?int $max
 
         $zip->close();
 
-        return ['headers' => [], 'rows' => []];
+        return ['headers' => [], 'rows' => [], 'row_numbers' => [], 'empty_rows_count' => 0];
 
     }
 
@@ -1277,7 +1321,18 @@ function parseXlsxSheetRows(string $filePath, string $targetSheetName, ?int $max
 
 
 
+    $fallbackRowSeq = 0;
+
     foreach ($sheetXml->sheetData->row as $r) {
+
+        $xmlRowAttr = (int)$r['r'];
+        if ($xmlRowAttr > 0) {
+            $excelRowNum = $xmlRowAttr;
+            $fallbackRowSeq = $xmlRowAttr;
+        } else {
+            $fallbackRowSeq++;
+            $excelRowNum = $fallbackRowSeq;
+        }
 
         $rowVals = [];
 
@@ -1371,6 +1426,8 @@ function parseXlsxSheetRows(string $filePath, string $targetSheetName, ?int $max
 
                     $rows[] = $fullRow;
 
+                    $rowNumbers[] = $excelRowNum;
+
                     if ($maxRows !== null && count($rows) >= $maxRows) {
 
                         break;
@@ -1378,6 +1435,10 @@ function parseXlsxSheetRows(string $filePath, string $targetSheetName, ?int $max
                     }
 
                 }
+
+            } else {
+
+                $emptyRowsCount++;
 
             }
 
@@ -1389,7 +1450,12 @@ function parseXlsxSheetRows(string $filePath, string $targetSheetName, ?int $max
 
     $zip->close();
 
-    return ['headers' => $headers, 'rows' => $rows];
+    return [
+        'headers'          => $headers,
+        'rows'             => $rows,
+        'row_numbers'      => $rowNumbers,
+        'empty_rows_count' => $emptyRowsCount,
+    ];
 
 }
 
@@ -1581,6 +1647,8 @@ function normalizeCanonicalTableName(string $tableName): string {
 
     if ($clean === '09_trial_balance') return 'trial_balance';
 
+    if ($clean === '10_sales' || $clean === 'sales_master') return 'sales';
+
     return $clean;
 
 }
@@ -1770,6 +1838,22 @@ function getCanonicalTargetDatasets(): array {
             'display_label' => 'Trial Balance (trial_balance)',
 
             'sheet_name'    => '09.TRIAL BALANCE'
+
+        ],
+
+        [
+
+            'key'           => '10_SALES',
+
+            'table_name'    => 'sales',
+
+            'dataset_type'  => 'TRANSACTION',
+
+            'name'          => 'Sales',
+
+            'display_label' => 'Sales (sales)',
+
+            'sheet_name'    => '' // Never auto-select a worksheet for Sales
 
         ]
 
@@ -2703,8 +2787,208 @@ function cleanAndValidateNumericValue($val, string $fieldName, string $datasetKe
 
 
 
+    // Sales dataset numeric precision / overflow validation (migration 018 public.sales schema)
+    if ($datasetKey === '10_SALES') {
+        $precisionMap = [
+            'iqtyout'        => [20, 6],
+            'irate'          => [20, 6],
+            'disc'           => [20, 6],
+            'invoice_amt'    => [20, 6],
+            'iamount'        => [20, 6],
+            'tool_cost'      => [20, 6],
+            'transport_cost' => [20, 6],
+            'cgst_amt'       => [20, 6],
+            'sgst_amt'       => [20, 6],
+            'igst_amt'       => [20, 6],
+            'cgst_rt'        => [12, 6],
+            'sgst_rate'      => [12, 6],
+            'igst_rt'        => [12, 6],
+        ];
+        if (isset($precisionMap[$fieldName])) {
+            [$prec, $scale] = $precisionMap[$fieldName];
+            $maxIntDigits = $prec - $scale;
+
+            // Pure decimal-string normalization (no PHP float rounding/truncation)
+            $norm = normalizeSalesDecimalString($clean);
+            if ($norm === null) {
+                return [
+                    'valid'    => false,
+                    'is_empty' => false,
+                    'value'    => $raw,
+                    'error'    => [
+                        'upload_file_id' => $fileId,
+                        'sheet_name'     => $sheetName,
+                        'row_number'     => $rowNum,
+                        'field'          => $fieldName,
+                        'target_field'   => $fieldName,
+                        'source_value'   => $raw,
+                        'error_type'     => 'Malformed Numeric Value',
+                        'error_message'  => "Field '{$fieldName}' in row {$rowNum} contains malformed numeric value: '{$raw}'",
+                        'severity'       => 'Critical'
+                    ]
+                ];
+            }
+
+            $unsignedNorm = ltrim($norm, '+-');
+            $normParts = explode('.', $unsignedNorm, 2);
+            $intDigits = ltrim($normParts[0], '0');
+            if ($intDigits === '') {
+                $intDigits = '0';
+            }
+            $fracDigitsRaw = $normParts[1] ?? '';
+            $meaningfulFrac = rtrim($fracDigitsRaw, '0');
+
+            // Reject integer overflow using exact string digit count (never float pow)
+            if ($intDigits !== '0' && strlen($intDigits) > $maxIntDigits) {
+                return [
+                    'valid'    => false,
+                    'is_empty' => false,
+                    'value'    => $raw,
+                    'error'    => [
+                        'upload_file_id' => $fileId,
+                        'sheet_name'     => $sheetName,
+                        'row_number'     => $rowNum,
+                        'field'          => $fieldName,
+                        'target_field'   => $fieldName,
+                        'source_value'   => $raw,
+                        'error_type'     => 'Numeric Overflow',
+                        'error_message'  => "Field '{$fieldName}' in row {$rowNum} exceeds NUMERIC({$prec},{$scale}) range (found: {$raw})",
+                        'severity'       => 'Critical'
+                    ]
+                ];
+            }
+
+            // Reject genuine excess decimal places (never silently round or truncate)
+            if (strlen($meaningfulFrac) > $scale) {
+                return [
+                    'valid'    => false,
+                    'is_empty' => false,
+                    'value'    => $raw,
+                    'error'    => [
+                        'upload_file_id' => $fileId,
+                        'sheet_name'     => $sheetName,
+                        'row_number'     => $rowNum,
+                        'field'          => $fieldName,
+                        'target_field'   => $fieldName,
+                        'source_value'   => $raw,
+                        'error_type'     => 'Precision Exceeded',
+                        'error_message'  => "Field '{$fieldName}' in row {$rowNum} exceeds the maximum supported {$scale} decimal places for NUMERIC({$prec},{$scale}) (found: {$raw})",
+                        'severity'       => 'Critical'
+                    ]
+                ];
+            }
+
+            // Preserve trailing zeros up to column scale when no IEEE-754 noise was stripped
+            $clean = $norm;
+            if (strlen($fracDigitsRaw) > $scale) {
+                $signPrefix = str_starts_with($norm, '-') ? '-' : '';
+                $clean = $signPrefix . $intDigits . ($meaningfulFrac !== '' ? ('.' . $meaningfulFrac) : '');
+            }
+        }
+    }
+
     return ['valid' => true, 'is_empty' => false, 'value' => $clean, 'error' => null];
 
+}
+
+/**
+ * Pure decimal-string normalizer for Excel XML numeric values (zero binary float arithmetic).
+ *   1. Expands scientific notation (e.g. 1.5E-5 -> 0.000015) using exact digit shifting.
+ *   2. Distinguishes IEEE-754 binary64 serialization artefacts from real decimal digits:
+ *      ONLY when total significant digits >= 15 and the fractional tail ends in either:
+ *        - 5+ zeros followed by 1..2 noise digits (e.g. 2136.1655000000001 -> 2136.1655)
+ *        - 5+ nines followed by optional digit   (e.g. 17687.450339999999 -> 17687.45034)
+ *      Genuine excess decimals (e.g. 123.1234567) are NEVER rounded or truncated.
+ *   3. Preserves trailing zeros when no artefact stripping occurs (e.g. 2136.165500).
+ */
+function normalizeSalesDecimalString(string $input): ?string {
+    $s = trim($input);
+    if ($s === '') {
+        return null;
+    }
+
+    // Match optional sign, decimal digits, optional exponent
+    if (!preg_match('/^([+-])?(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/', $s, $m)) {
+        return null;
+    }
+
+    $sign = ($m[1] ?? '') === '-' ? '-' : '';
+    $intRaw = $m[2] !== '' ? $m[2] : '0';
+    $fracRaw = ($m[3] ?? '') !== '' ? $m[3] : ($m[4] ?? '');
+    $exp = isset($m[5]) && $m[5] !== '' ? (int)$m[5] : 0;
+
+    if ($exp !== 0) {
+        if (abs($exp) > 100) {
+            return null;
+        }
+        $digits = $intRaw . $fracRaw;
+        $decPos = strlen($intRaw) + $exp;
+        if ($decPos <= 0) {
+            $intPart = '0';
+            $fracPart = str_repeat('0', -$decPos) . $digits;
+        } elseif ($decPos >= strlen($digits)) {
+            $intPart = $digits . str_repeat('0', $decPos - strlen($digits));
+            $fracPart = '';
+        } else {
+            $intPart = substr($digits, 0, $decPos);
+            $fracPart = substr($digits, $decPos);
+        }
+    } else {
+        $intPart = $intRaw;
+        $fracPart = $fracRaw;
+    }
+
+    $intNorm = ltrim($intPart, '0');
+    if ($intNorm === '') {
+        $intNorm = '0';
+    }
+
+    // Count total significant decimal digits (IEEE-754 double serialization carries ~15-17 digits)
+    $sigDigits = strlen(($intNorm === '0' ? '' : $intNorm) . ($intNorm === '0' ? ltrim($fracPart, '0') : $fracPart));
+    if ($sigDigits >= 15 && $fracPart !== '') {
+        // Case A: ...00000[1-9]{1,2} tail noise
+        if (preg_match('/^(.*?)0{5,}[1-9]{1,2}$/', $fracPart, $zm)) {
+            $fracPart = rtrim($zm[1], '0');
+        }
+        // Case B: ...99999[0-9]? tail noise -> exact decimal-string +1 carry (no float!)
+        elseif (preg_match('/^(.*?)9{5,}[0-9]?$/', $fracPart, $nm)) {
+            $prefix = $nm[1];
+            $carry = 1;
+            $fracChars = str_split($prefix);
+            for ($i = count($fracChars) - 1; $i >= 0 && $carry > 0; $i--) {
+                $d = (int)$fracChars[$i] + $carry;
+                if ($d === 10) {
+                    $fracChars[$i] = '0';
+                    $carry = 1;
+                } else {
+                    $fracChars[$i] = (string)$d;
+                    $carry = 0;
+                }
+            }
+            $fracPart = rtrim(implode('', $fracChars), '0');
+            if ($carry > 0) {
+                $intChars = str_split($intNorm);
+                for ($i = count($intChars) - 1; $i >= 0 && $carry > 0; $i--) {
+                    $d = (int)$intChars[$i] + $carry;
+                    if ($d === 10) {
+                        $intChars[$i] = '0';
+                        $carry = 1;
+                    } else {
+                        $intChars[$i] = (string)$d;
+                        $carry = 0;
+                    }
+                }
+                $intNorm = ($carry > 0 ? '1' : '') . implode('', $intChars);
+            }
+        }
+    }
+
+    // Avoid "-0"
+    if ($intNorm === '0' && ($fracPart === '' || trim($fracPart, '0') === '')) {
+        $sign = '';
+    }
+
+    return $sign . $intNorm . ($fracPart !== '' ? ('.' . $fracPart) : '');
 }
 
 
@@ -2841,7 +3125,7 @@ function cleanAndValidateDateValue($val, string $fieldName, ?array $accountingPe
 
     // Check accounting period boundaries for transaction sheets (exempt master data and standard cost revision dates)
 
-    if ($isTransactionSheet && $fieldName !== 'std_revision_date' && $accountingPeriod && !empty($accountingPeriod['start_date']) && !empty($accountingPeriod['end_date'])) {
+    if ($isTransactionSheet && $fieldName !== 'std_revision_date' && $fieldName !== 'inv_dt' && $accountingPeriod && !empty($accountingPeriod['start_date']) && !empty($accountingPeriod['end_date'])) {
 
         $pStart = $accountingPeriod['start_date'];
 
@@ -3874,6 +4158,9 @@ function validateImportBatchIntegrity(PDO $custPdo, int $uploadId, array $files,
 
 
 
+        $rawRows = [];
+        $rowNumbers = [];
+
         if ($ext === 'xlsx' || $ext === 'xls') {
 
             $parsed = parseXlsxSheetRows($storagePath, $sheetName);
@@ -3885,6 +4172,7 @@ function validateImportBatchIntegrity(PDO $custPdo, int $uploadId, array $files,
             }
 
             $rawRows = $parsed['rows'];
+            $rowNumbers = $parsed['row_numbers'] ?? [];
 
         } elseif ($ext === 'csv') {
 
@@ -3927,7 +4215,7 @@ function validateImportBatchIntegrity(PDO $custPdo, int $uploadId, array $files,
 
         foreach ($rawRows as $rowIdx => $row) {
 
-            $rowNum = $rowIdx + 2;
+            $rowNum = $rowNumbers[$rowIdx] ?? ($rowIdx + 2);
             if (!empty($fileGroupCls) && isset($fileGroupCls[$rowNum])) {
                 $clsType = $fileGroupCls[$rowNum]['classification'] ?? 'VALID';
                 if ($clsType === 'GROUP_HEADER' || $clsType === 'EXCLUDED') {
@@ -4793,6 +5081,8 @@ function validateUploadPeriodDates(int $uploadId, array $fileIds, string $startD
 
 
 
+        $rowNumbers = [];
+
         if ($ext === 'xlsx' || $ext === 'xls') {
 
             $parsed = parseXlsxSheetRows($f['storage_path'], $f['sheet_name'] ?: '');
@@ -4800,6 +5090,7 @@ function validateUploadPeriodDates(int $uploadId, array $fileIds, string $startD
             if (!empty($parsed['headers'])) $headers = $parsed['headers'];
 
             $rawRows = $parsed['rows'];
+            $rowNumbers = $parsed['row_numbers'] ?? [];
 
         } elseif ($ext === 'csv') {
 
@@ -4843,7 +5134,7 @@ function validateUploadPeriodDates(int $uploadId, array $fileIds, string $startD
 
         foreach ($rawRows as $rIdx => $row) {
 
-            $rowNum = $rIdx + 2;
+            $rowNum = $rowNumbers[$rIdx] ?? ($rIdx + 2);
 
             foreach ($dateColIndices as $colIdx => $colName) {
 
@@ -4958,6 +5249,11 @@ function classifyWorksheet(string $nameOrSheet, array $headers): array {
 
 
     foreach ($defs as $key => $def) {
+
+        // Never auto-classify worksheets as Sales; Sales uses manual worksheet selection
+        if ($key === '10_SALES') {
+            continue;
+        }
 
         $score = 0;
 
@@ -6058,6 +6354,17 @@ function ensureTargetTableExistsInCustomerDb(PDO $custPdo, string $tableName): b
 
         return false;
 
+    }
+
+    // `public.sales` is provisioned by Phase 1 migration (013_customer_sales_table.sql).
+    // Never alter or recreate its schema during Upload Centre operations.
+    if ($clean === 'sales') {
+        try {
+            $chkSales = $custPdo->query("SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'sales' LIMIT 1");
+            return (bool)$chkSales->fetchColumn();
+        } catch (Throwable $se) {
+            return false;
+        }
     }
 
     // Three shared master tables live centrally in Primary Global DB (cost360-neon-local), never in Customer DBs
@@ -7166,7 +7473,69 @@ function getUploadExclusionProfile(int $uploadId, array $selectedFileIds = [], ?
     ];
 }
 
-function analyzeUploadedFiles($files, $user, bool $isGroupData = false) {
+function resolveSalesColumnMapping(array $headers, array $targetColNames, ?array $savedMapping = null): array {
+    // Explicit exact normalized map covering all 24 SAles worksheet columns (case & whitespace insensitive).
+    // Deliberately avoids fuzzy substring matching so unrelated columns are never silently mapped.
+    $aliasMap = [
+        'invno'         => 'inv_no',
+        'invdt'         => 'inv_dt',
+        'customer'      => 'customer',
+        'gstno'         => 'gst_no',
+        'staten'        => 'staten',
+        'iname'         => 'iname',
+        'hscode'        => 'hscode',
+        'iqtyout'       => 'iqtyout',
+        'unit'          => 'unit',
+        'irate'         => 'irate',
+        'disc'          => 'disc',
+        'invoiceamt'    => 'invoice_amt',
+        'iamount'       => 'iamount',
+        'toolcost'      => 'tool_cost',
+        'cgstrt'        => 'cgst_rt',
+        'cgstamt'       => 'cgst_amt',
+        'sgstrate'      => 'sgst_rate',
+        'sgstamt'       => 'sgst_amt',
+        'igstrt'        => 'igst_rt',
+        'igstamt'       => 'igst_amt',
+        'transportcost' => 'transport_cost',
+        'salestype'     => 'sales_type',
+        'cpartno'       => 'cpartno',
+        'fgcode'        => 'fg_code',
+    ];
+
+    $mapping = [];
+    $usedTargets = [];
+    $hasSaved = is_array($savedMapping) && !empty($savedMapping);
+
+    foreach ($headers as $h) {
+        $normKey = strtolower(preg_replace('/[^a-z0-9]/i', '', trim((string)$h)));
+        $cleanSnake = strtolower(trim(preg_replace('/[^a-z0-9_]/i', '', str_replace(' ', '_', (string)$h))));
+
+        if ($hasSaved && (array_key_exists($h, $savedMapping) || array_key_exists($cleanSnake, $savedMapping))) {
+            $mappedTarget = $savedMapping[$h] ?? $savedMapping[$cleanSnake];
+            if ($mappedTarget === '__IGNORE__' || in_array($mappedTarget, $targetColNames, true)) {
+                $mapping[$h] = $mappedTarget;
+                if ($mappedTarget !== '__IGNORE__') {
+                    $usedTargets[$mappedTarget] = true;
+                }
+                continue;
+            }
+        }
+
+        $target = $aliasMap[$normKey] ?? null;
+        if ($target !== null && in_array($target, $targetColNames, true) && !isset($usedTargets[$target])) {
+            $mapping[$h] = $target;
+            $usedTargets[$target] = true;
+        } else {
+            // Leave unmapped / ambiguous columns explicitly ignored for user review
+            $mapping[$h] = '__IGNORE__';
+        }
+    }
+
+    return $mapping;
+}
+
+function analyzeUploadedFiles($files, $user, bool $isGroupData = false, ?string $selectedDataset = null) {
 
     ensureUploadGroupColumnsExist();
     $userId = $user['user_id'] ?? null;
@@ -7188,6 +7557,22 @@ function analyzeUploadedFiles($files, $user, bool $isGroupData = false) {
     $orgContext = getActiveOrganizationContext();
 
     $customerId = $orgContext['customer_id'] ?? ($_SESSION['active_customer_id'] ?? null);
+
+    if (empty($customerId) || $customerId === 'ALL' || !is_numeric($customerId) || (int)$customerId <= 0) {
+        return [
+            'ok'      => false,
+            'code'    => 'NO_ACTIVE_CUSTOMER',
+            'message' => 'No active customer selected. Please select a customer using the Organization Scope selector before uploading files.',
+        ];
+    }
+    $customerId = (int)$customerId;
+    if ($userId && function_exists('userCanAccessCustomerDb') && !userCanAccessCustomerDb((int)$userId, $customerId)) {
+        return [
+            'ok'      => false,
+            'code'    => 'FORBIDDEN',
+            'message' => 'Access Denied: You are not authorized to upload files for the selected customer.',
+        ];
+    }
 
     $companyId = $orgContext['company_id'] ?? ($_SESSION['active_company_id'] ?? null);
 
@@ -7491,6 +7876,13 @@ function analyzeUploadedFiles($files, $user, bool $isGroupData = false) {
 
                 $confidence = $classification['confidence'];
 
+                $isSalesManualMode = ($selectedDataset === 'sales');
+
+                if ($isSalesManualMode) {
+                    $matchedCat = $defs['10_SALES'];
+                    $confidence = 0; // Never auto-select or auto-claim confidence for Sales worksheet
+                }
+
 
 
                 // Look up master group & sub category in Global DB
@@ -7511,33 +7903,56 @@ function analyzeUploadedFiles($files, $user, bool $isGroupData = false) {
 
                 // Header validation against finalized contract
 
-                $expectedHeaders = $matchedCat['headers'];
+                if ($isSalesManualMode) {
+                    $normHeaderSet = array_map(fn($h) => strtolower(preg_replace('/[^a-z0-9]/i', '', trim((string)$h))), $headers);
+                    $expectedHeaders = $matchedCat['headers'];
+                    $missingHeaders = [];
+                    foreach ($expectedHeaders as $eh) {
+                        $normEh = strtolower(preg_replace('/[^a-z0-9]/i', '', $eh));
+                        if (!in_array($normEh, $normHeaderSet, true)) {
+                            $missingHeaders[] = $eh;
+                        }
+                    }
+                    $expectedNorm = array_map(fn($eh) => strtolower(preg_replace('/[^a-z0-9]/i', '', $eh)), $expectedHeaders);
+                    $unexpectedHeaders = [];
+                    foreach ($headers as $uh) {
+                        $normUh = strtolower(preg_replace('/[^a-z0-9]/i', '', trim((string)$uh)));
+                        if ($normUh !== '' && !in_array($normUh, $expectedNorm, true)) {
+                            $unexpectedHeaders[] = $uh;
+                        }
+                    }
+                    $isExactMatch = empty($missingHeaders) && empty($unexpectedHeaders);
+                    $status = 'Pending Selection';
+                    $valStatus = 'Awaiting Manual Worksheet Selection';
+                    $targetTable = 'sales';
+                    $savedMap = null;
+                    $hasSavedMap = false;
+                    $colMappingsJson = null;
+                } else {
+                    $expectedHeaders = $matchedCat['headers'];
 
-                $missingHeaders = array_values(array_diff($expectedHeaders, $headers));
+                    $missingHeaders = array_values(array_diff($expectedHeaders, $headers));
 
-                $unexpectedHeaders = array_values(array_diff($headers, $expectedHeaders));
+                    $unexpectedHeaders = array_values(array_diff($headers, $expectedHeaders));
 
-                $isExactMatch = empty($missingHeaders) && empty($unexpectedHeaders);
+                    $isExactMatch = empty($missingHeaders) && empty($unexpectedHeaders);
 
+                    $targetTable = $matchedCat['target_table'];
 
+                    $savedMap = getSavedMapping($customerId, $targetTable, $sheetName, $scId, $orgContext['company_code'] ?? null, $user);
 
-                $targetTable = $matchedCat['target_table'];
+                    $hasSavedMap = !empty($savedMap);
 
-                $savedMap = getSavedMapping($customerId, $targetTable, $sheetName, $scId, $orgContext['company_code'] ?? null, $user);
+                    $colMappingsJson = $hasSavedMap ? json_encode($savedMap) : null;
 
-                $hasSavedMap = !empty($savedMap);
+                    $status = ($confidence >= 90 || $hasSavedMap) ? 'Ready' : 'Review';
 
-                $colMappingsJson = $hasSavedMap ? json_encode($savedMap) : null;
+                    $valStatus = $hasSavedMap 
 
+                        ? 'Validated (Saved Mapping Applied)' 
 
-
-                $status = ($confidence >= 90 || $hasSavedMap) ? 'Ready' : 'Review';
-
-                $valStatus = $hasSavedMap 
-
-                    ? 'Validated (Saved Mapping Applied)' 
-
-                    : ($isExactMatch ? 'Validated (Exact Contract)' : 'Ready for Mapping');
+                        : ($isExactMatch ? 'Validated (Exact Contract)' : 'Ready for Mapping');
+                }
 
 
 
@@ -7615,9 +8030,13 @@ function analyzeUploadedFiles($files, $user, bool $isGroupData = false) {
 
                     'missing_headers'    => $missingHeaders,
 
-                    'unexpected_headers' => $unexpectedHeaders,
+                    'unexpected_headers'        => $unexpectedHeaders,
 
-                    'status'             => $status
+                    'status'                    => $status,
+
+                    'manual_selection_required' => $isSalesManualMode,
+
+                    'selected'                  => !$isSalesManualMode
 
                 ];
 
@@ -7844,7 +8263,9 @@ function analyzeUploadedFiles($files, $user, bool $isGroupData = false) {
         'target_datasets'   => $targetDatasets,
 
         'total_rows'        => $totalRunRows,
-        'is_group_data'     => $isGroupData
+        'is_group_data'     => $isGroupData,
+        'selected_dataset'  => $selectedDataset,
+        'sales_manual_mode' => ($selectedDataset === 'sales')
 
     ];
 
@@ -7928,7 +8349,7 @@ function updateFileClassification($fileId, $targetParam) {
 
             'standard_cost', 'bom', 'routing', 'material_transaction',
 
-            'downtime', 'finance_transaction', 'trial_balance'
+            'downtime', 'finance_transaction', 'trial_balance', 'sales'
 
         ];
 
@@ -8016,15 +8437,28 @@ function updateFileClassification($fileId, $targetParam) {
 
 
 
-        dbQuery("
+        $prevSubCatId = (int)dbQuery("SELECT sub_category_id FROM public.upload_files WHERE id = ?", [$fileId])->fetchColumn();
+        if ($prevSubCatId !== (int)$sub['id']) {
+            dbQuery("
 
-            UPDATE public.upload_files 
+                UPDATE public.upload_files 
 
-            SET master_group_id = ?, sub_category_id = ?, status = 'Ready' 
+                SET master_group_id = ?, sub_category_id = ?, column_mappings = NULL, validation_status = 'Ready for Mapping', status = 'Ready' 
 
-            WHERE id = ?
+                WHERE id = ?
 
-        ", [$sub['master_group_id'], $sub['id'], $fileId]);
+            ", [$sub['master_group_id'], $sub['id'], $fileId]);
+        } else {
+            dbQuery("
+
+                UPDATE public.upload_files 
+
+                SET master_group_id = ?, sub_category_id = ?, status = 'Ready' 
+
+                WHERE id = ?
+
+            ", [$sub['master_group_id'], $sub['id'], $fileId]);
+        }
 
 
 
@@ -8074,6 +8508,7 @@ function getFilePreviewData($fileId, ?array $user = null, ?int $periodId = null,
 
     // Read preview rows
 
+    $previewRowNumbers = [];
     if (file_exists($file['storage_path'])) {
 
         if ($ext === 'xlsx' || $ext === 'xls') {
@@ -8087,6 +8522,8 @@ function getFilePreviewData($fileId, ?array $user = null, ?int $periodId = null,
                 $headers = $parsedHeaders;
 
             }
+
+            $previewRowNumbers = $res['row_numbers'] ?? [];
 
             foreach ($res['rows'] as $r) {
 
@@ -8236,52 +8673,56 @@ function getFilePreviewData($fileId, ?array $user = null, ?int $periodId = null,
 
     $isSavedMapping = !empty($savedMapping);
 
-    foreach ($headers as $h) {
+    if ($targetTable === 'sales') {
+        $mapping = resolveSalesColumnMapping($headers, $targetColNames, $savedMapping);
+    } else {
+        foreach ($headers as $h) {
 
-        $cleanH = strtolower(trim(preg_replace('/[^a-z0-9_]/i', '', str_replace(' ', '_', $h))));
+            $cleanH = strtolower(trim(preg_replace('/[^a-z0-9_]/i', '', str_replace(' ', '_', $h))));
 
-        if ($isSavedMapping && (isset($savedMapping[$h]) || isset($savedMapping[$cleanH]))) {
+            if ($isSavedMapping && (isset($savedMapping[$h]) || isset($savedMapping[$cleanH]))) {
 
-            $mappedTarget = $savedMapping[$h] ?? $savedMapping[$cleanH];
+                $mappedTarget = $savedMapping[$h] ?? $savedMapping[$cleanH];
 
-            if ($mappedTarget === '__IGNORE__' || in_array($mappedTarget, $targetColNames, true)) {
+                if ($mappedTarget === '__IGNORE__' || in_array($mappedTarget, $targetColNames, true)) {
 
-                $mapping[$h] = $mappedTarget;
+                    $mapping[$h] = $mappedTarget;
 
-                continue;
-
-            }
-
-        }
-
-
-
-        if (in_array($cleanH, $targetColNames, true)) {
-
-            $mapping[$h] = $cleanH;
-
-        } else {
-
-            // Find fuzzy match
-
-            $matched = null;
-
-            foreach ($targetColNames as $tc) {
-
-                if ($cleanH === $tc || strpos($cleanH, $tc) !== false || strpos($tc, $cleanH) !== false) {
-
-                    $matched = $tc;
-
-                    break;
+                    continue;
 
                 }
 
             }
 
-            $mapping[$h] = $matched ?: '__IGNORE__';
+
+
+            if (in_array($cleanH, $targetColNames, true)) {
+
+                $mapping[$h] = $cleanH;
+
+            } else {
+
+                // Find fuzzy match
+
+                $matched = null;
+
+                foreach ($targetColNames as $tc) {
+
+                    if ($cleanH === $tc || strpos($cleanH, $tc) !== false || strpos($tc, $cleanH) !== false) {
+
+                        $matched = $tc;
+
+                        break;
+
+                    }
+
+                }
+
+                $mapping[$h] = $matched ?: '__IGNORE__';
+
+            }
 
         }
-
     }
 
 
@@ -8336,7 +8777,7 @@ function getFilePreviewData($fileId, ?array $user = null, ?int $periodId = null,
 
 
 
-    if (!isMasterDataset($targetTable)) {
+    if (!isMasterDataset($targetTable) && $targetTable !== 'sales') {
 
         $periodRes = getAuthoritativeUploadPeriod($periodId, $user);
 
@@ -8386,21 +8827,20 @@ function getFilePreviewData($fileId, ?array $user = null, ?int $periodId = null,
 
 
 
-    // Check sample rows for date violations against the authoritative period (exempt master data and standard cost revision dates)
+    // Check sample rows for date violations against the authoritative period (exempt master data, standard cost revision dates, and sales inv_dt)
 
-    if (!isMasterDataset($targetTable) && $targetTable !== 'standard_cost' && $periodContext && !empty($periodContext['start_date']) && !empty($periodContext['end_date'])) {
+    if (!isMasterDataset($targetTable) && $targetTable !== 'standard_cost' && $targetTable !== 'sales' && $periodContext && !empty($periodContext['start_date']) && !empty($periodContext['end_date'])) {
 
         $pStart = $periodContext['start_date'];
 
         $pEnd = $periodContext['end_date'];
 
         foreach ($data as $sampleIdx => $sampleRow) {
-        $rCls = ($groupProfile !== null) ? ($groupProfile['row_classifications'][$sampleIdx + 2]['classification'] ?? 'VALID') : 'VALID';
-        if ($rCls === 'GROUP_HEADER' || $rCls === 'EXCLUDED') {
-            continue;
-        }
-
-            $rowNum = $sampleIdx + 2;
+            $rowNum = $previewRowNumbers[$sampleIdx] ?? ($sampleIdx + 2);
+            $rCls = ($groupProfile !== null) ? ($groupProfile['row_classifications'][$rowNum]['classification'] ?? 'VALID') : 'VALID';
+            if ($rCls === 'GROUP_HEADER' || $rCls === 'EXCLUDED') {
+                continue;
+            }
 
             foreach ($sampleRow as $colName => $colVal) {
 
@@ -9085,7 +9525,7 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
         }
 
-        if (!isMasterDataset($targetTable)) {
+        if (!isMasterDataset($targetTable) && $targetTable !== 'sales') {
 
             $hasPeriodDependentFiles = true;
 
@@ -9705,9 +10145,9 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
 
 
-        // Validate Period for Transaction Sheets
+        // Validate Period for Transaction Sheets (Sales is not period-locked)
 
-        if (!$isMaster) {
+        if (!$isMaster && $targetTable !== 'sales') {
 
             $periodValidation = validateAccountingPeriodForImport($accountingPeriod);
 
@@ -9770,6 +10210,7 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
         $ext = strtolower($f['file_type']);
 
         $rawRows = [];
+        $rowNumbers = [];
 
 
 
@@ -9784,6 +10225,7 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
             }
 
             $rawRows = $parsed['rows'];
+            $rowNumbers = $parsed['row_numbers'] ?? [];
 
         } elseif ($ext === 'csv') {
 
@@ -9857,7 +10299,7 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
             foreach ($rawRows as $rowIdx => $row) {
 
-                $rowNum = $rowIdx + 2;
+                $rowNum = $rowNumbers[$rowIdx] ?? ($rowIdx + 2);
                 $rowClsInfo = $groupClassificationsByFile[$f['id']][$rowNum] ?? null;
                 if ($rowClsInfo !== null) {
                     if ($rowClsInfo['classification'] === 'GROUP_HEADER') {
@@ -9907,6 +10349,8 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
                 $sourceRowMap = [];
 
+                $salesRowValidationError = null;
+
                 foreach ($headers as $colIdx => $hName) {
 
                     $cleanH = strtolower(trim(preg_replace('/[^a-z0-9_]/i', '', str_replace(' ', '_', $hName))));
@@ -9935,31 +10379,37 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
                     }
 
-
-
-                    // Normalize date values if date column
-
-                    if ($val !== null && (in_array($destCol, $catDef['date_fields'], true) || in_array($cleanH, $catDef['date_fields'], true) || in_array($destCol, ['std_rev_date', 'std_revision_date', 'effective_date', 'txn_date', 'doc_date', 'log_date'], true))) {
-
-                        $val = normalizeExcelDate($val);
-
-                    }
-
-
-
-                    // Normalize numeric fields
-
-                    if ($val !== null && (in_array($destCol, $catDef['numeric_fields'], true) || in_array($cleanH, $catDef['numeric_fields'], true))) {
-
-                        $parsedNum = parseSignedNumericCell($val);
-                        $cleanNum = ($parsedNum !== null) ? (string)$parsedNum : $val;
-
-                        if (is_numeric($cleanNum)) {
-
-                            $val = $cleanNum;
-
+                    // Strict row-level validation for Sales dataset (date format + numeric precision/overflow)
+                    if ($targetTable === 'sales' && $val !== null) {
+                        if ($destCol === 'inv_dt') {
+                            $dCheck = cleanAndValidateDateValue($val, 'inv_dt', null, false, $rowNum, $sheetName, (int)$f['id']);
+                            if (!$dCheck['valid']) {
+                                $salesRowValidationError = $dCheck['error'];
+                                break;
+                            }
+                            $val = $dCheck['value'];
+                        } elseif (in_array($destCol, $catDef['numeric_fields'], true)) {
+                            $nCheck = cleanAndValidateNumericValue($val, $destCol, '10_SALES', $rowNum, $sheetName, (int)$f['id']);
+                            if (!$nCheck['valid']) {
+                                $salesRowValidationError = $nCheck['error'];
+                                break;
+                            }
+                            $val = $nCheck['value'];
+                        }
+                    } else {
+                        // Normalize date values if date column
+                        if ($val !== null && (in_array($destCol, $catDef['date_fields'], true) || in_array($cleanH, $catDef['date_fields'], true) || in_array($destCol, ['std_rev_date', 'std_revision_date', 'effective_date', 'txn_date', 'doc_date', 'log_date'], true))) {
+                            $val = normalizeExcelDate($val);
                         }
 
+                        // Normalize numeric fields
+                        if ($val !== null && (in_array($destCol, $catDef['numeric_fields'], true) || in_array($cleanH, $catDef['numeric_fields'], true))) {
+                            $parsedNum = parseSignedNumericCell($val);
+                            $cleanNum = ($parsedNum !== null) ? (string)$parsedNum : $val;
+                            if (is_numeric($cleanNum)) {
+                                $val = $cleanNum;
+                            }
+                        }
                     }
 
 
@@ -9970,6 +10420,24 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
                     }
 
+                }
+
+                if ($salesRowValidationError !== null) {
+                    $totalFailed++;
+                    dbQuery("
+                        INSERT INTO public.import_errors(upload_id, upload_file_id, sheet_name, row_number, field, error_type, error_message, severity)
+                        VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                    ", [
+                        $uploadId,
+                        $f['id'],
+                        $sheetName,
+                        $rowNum,
+                        $salesRowValidationError['field'] ?? 'sales',
+                        $salesRowValidationError['error_type'] ?? 'Validation Error',
+                        $salesRowValidationError['error_message'] ?? 'Invalid sales value',
+                        $salesRowValidationError['severity'] ?? 'Critical'
+                    ]);
+                    continue;
                 }
 
 
@@ -10451,6 +10919,10 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
                         if (in_array('modified_at', $dbColNames, true)) $mappedData['modified_at'] = $nowTimestamp;
 
                         if (in_array('modified_by', $dbColNames, true)) $mappedData['modified_by'] = $userId;
+
+                        if (in_array('updated_at', $dbColNames, true)) $mappedData['updated_at'] = $nowTimestamp;
+
+                        if (in_array('updated_by', $dbColNames, true)) $mappedData['updated_by'] = $userId;
 
 
 

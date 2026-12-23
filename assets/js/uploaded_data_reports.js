@@ -155,8 +155,16 @@
     }
   }
 
-  // Initialize Module
+  // Initialize Module (guarded so it never runs on unrelated pages or double-initializes)
+  let reportsInitialized = false;
   async function init() {
+    if (!document.getElementById('repViewContainer')) {
+      return;
+    }
+    if (reportsInitialized) {
+      return;
+    }
+    reportsInitialized = true;
     try {
       // 1. Fetch User Security Context (Customer, Allocated Companies, Accessible Periods, Permissions)
       const userCtx = await apiCall('user_context');
@@ -288,14 +296,22 @@
       `;
     }
 
+    const nextHash = targetView === 'overview'
+      ? '#overview'
+      : (targetView === 'summary' ? `#summary/${state.datasetKey}` : `#details/${state.datasetKey}`);
+    if (window.location.hash !== nextHash) {
+      if (window.history && typeof window.history.replaceState === 'function') {
+        window.history.replaceState(null, '', nextHash);
+      } else {
+        window.location.hash = nextHash;
+      }
+    }
+
     if (targetView === 'overview') {
-      window.location.hash = 'overview';
       await loadOverview();
     } else if (targetView === 'summary') {
-      window.location.hash = `summary/${state.datasetKey}`;
       await loadDatasetSummary();
     } else if (targetView === 'details') {
-      window.location.hash = `details/${state.datasetKey}`;
       await loadDatasetDetails();
     }
   }

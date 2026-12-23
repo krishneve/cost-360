@@ -191,7 +191,9 @@ try {
             }
             $isGroupDataRaw = $_POST['is_group_data'] ?? '0';
             $isGroupData = in_array(strtolower(trim((string)$isGroupDataRaw)), ['1', 'true', 'yes'], true);
-            $result = analyzeUploadedFiles($files, $user, $isGroupData);
+            $selectedDatasetRaw = strtolower(trim((string)($_POST['selected_dataset'] ?? '')));
+            $selectedDataset = ($selectedDatasetRaw === 'sales' || $selectedDatasetRaw === '10_sales') ? 'sales' : null;
+            $result = analyzeUploadedFiles($files, $user, $isGroupData, $selectedDataset);
             if (ob_get_length()) ob_clean();
             echo json_encode($result);
             break;

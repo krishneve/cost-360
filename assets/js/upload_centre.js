@@ -31,7 +31,8 @@
     { key: '06_MATERIAL_TRANSACTION', table_name: 'material_transaction', dataset_type: 'TRANSACTION', name: 'Material Transaction', display_label: 'Material Transaction (material_transaction)', sheet_name: '06.MATERIAL TRANSACTION' },
     { key: '07_DOWNTIME', table_name: 'downtime', dataset_type: 'TRANSACTION', name: 'Downtime', display_label: 'Downtime (downtime)', sheet_name: '07.DOWNTIME' },
     { key: '08_FINANCE_TRANSACTION', table_name: 'finance_transaction', dataset_type: 'TRANSACTION', name: 'Finance Transaction', display_label: 'Finance Transaction (finance_transaction)', sheet_name: '08.FINANCE TRANSACTION' },
-    { key: '09_TRIAL_BALANCE', table_name: 'trial_balance', dataset_type: 'TRANSACTION', name: 'Trial Balance', display_label: 'Trial Balance (trial_balance)', sheet_name: '09.TRIAL BALANCE' }
+    { key: '09_TRIAL_BALANCE', table_name: 'trial_balance', dataset_type: 'TRANSACTION', name: 'Trial Balance', display_label: 'Trial Balance (trial_balance)', sheet_name: '09.TRIAL BALANCE' },
+    { key: '10_SALES', table_name: 'sales', dataset_type: 'TRANSACTION', name: 'Sales', display_label: 'Sales (sales)', sheet_name: '' }
   ];
 
   // Authoritative active period from global scope
@@ -197,7 +198,37 @@
     }).join('');
   }
 
+  let isSalesManualMode = false;
+  let lastImportWasSalesOnly = false;
+  const hasActiveUploadCustomer = (window.C360_UPLOAD_HAS_CUSTOMER !== false);
+
+  function closeImportModal(backdropEl, shouldRefresh) {
+    if (backdropEl && backdropEl.parentNode) {
+      backdropEl.remove();
+    }
+    if (shouldRefresh && document.getElementById('dropZone')) {
+      window.location.reload();
+    }
+  }
+  window.closeImportModal = closeImportModal;
+
+  if (!hasActiveUploadCustomer) {
+    const selBtn = $('#selectBtn');
+    const fldBtn = $('#folderBtn');
+    if (selBtn) { selBtn.disabled = true; selBtn.title = 'Select a customer first'; }
+    if (fldBtn) { fldBtn.disabled = true; fldBtn.title = 'Select a customer first'; }
+    if (dropZone) {
+      dropZone.style.opacity = '0.6';
+      dropZone.style.pointerEvents = 'none';
+    }
+    if (analyzeBtn) analyzeBtn.disabled = true;
+  }
+
   async function analyzeFiles() {
+    if (window.C360_UPLOAD_HAS_CUSTOMER === false) {
+      alert('No customer selected. Please select a customer using the Organization Scope selector before uploading files.');
+      return;
+    }
     if (!selectedFiles.length) return alert('Please select at least one Excel or CSV file to upload.');
 
     const formData = new FormData();
@@ -220,6 +251,7 @@
       if (result.master_groups) {
         masterGroupOptions = result.master_groups;
       }
+      isSalesManualMode = Boolean(result.sales_manual_mode);
       analyzedWorksheets = result.files || [];
 
       renderAnalysisResults(result.files, result.duplicate_warning);
@@ -227,8 +259,13 @@
       analyzeBtn.innerHTML = '✓ Worksheets Analyzed';
       if (importBtn) {
         importBtn.style.display = 'inline-flex';
-        importBtn.disabled = false;
-        importBtn.innerHTML = `Confirm & Import (${analyzedWorksheets.length} Sheets)`;
+        if (isSalesManualMode) {
+          importBtn.disabled = true;
+          importBtn.innerHTML = 'Select a Worksheet to Import';
+        } else {
+          importBtn.disabled = false;
+          importBtn.innerHTML = `Confirm & Import (${analyzedWorksheets.length} Sheets)`;
+        }
       }
     } catch (err) {
       analyzeBtn.disabled = false;
@@ -281,7 +318,16 @@
       `;
     }
 
-    const headerBarHtml = `
+    const headerBarHtml = isSalesManualMode
+      ? `
+      <div style="display: flex; justify-content: space-between; align-items: center; padding: 0.85rem 1.25rem; background: #FFFBEB; border: 1.5px solid #FCD34D; border-radius: 8px; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.5rem;">
+        <div style="display: flex; align-items: center; gap: 0.65rem;">
+          <strong style="color: #92400E; font-size: 0.92rem;">Sales Manual Worksheet Selection (${files.length} Detected)</strong>
+        </div>
+        <small id="salesSelectionStatus" style="color: #92400E; font-size: 0.82rem; font-weight: 600;">No worksheet selected yet. Manually select the worksheet to map into public.sales.</small>
+      </div>
+      `
+      : `
       <div style="display: flex; justify-content: space-between; align-items: center; padding: 0.85rem 1.25rem; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 1rem;">
         <div style="display: flex; align-items: center; gap: 0.75rem;">
           <input type="checkbox" id="selectAllSheets" checked onchange="toggleSelectAllSheets(this)" style="cursor: pointer; width: 17px; height: 17px; accent-color: #0284C7;">
@@ -293,21 +339,24 @@
 
     const cardsHtml = files.map(file => {
       const isMaster = isMasterDataset(file.target_table);
+      const isManualSalesCard = Boolean(isSalesManualMode || file.manual_selection_required);
       const datasetBadge = isMaster
         ? `<span class="classification-badge" id="badge_${file.id}" style="display: inline-flex; align-items: center; gap: 0.35rem; background: #FAF5FF; border: 1px solid #E9D5FF; color: #7C3AED; font-size: 0.74rem; font-weight: 700; padding: 0.2rem 0.55rem; border-radius: 4px;">⚡ MASTER DATA</span>`
-        : `<span class="classification-badge" id="badge_${file.id}" style="display: inline-flex; align-items: center; gap: 0.35rem; background: #EFF6FF; border: 1px solid #BFDBFE; color: #0284C7; font-size: 0.74rem; font-weight: 700; padding: 0.2rem 0.55rem; border-radius: 4px;">📅 PERIOD-DEPENDENT DATA</span>`;
+        : `<span class="classification-badge" id="badge_${file.id}" style="display: inline-flex; align-items: center; gap: 0.35rem; background: #EFF6FF; border: 1px solid #BFDBFE; color: #0284C7; font-size: 0.74rem; font-weight: 700; padding: 0.2rem 0.55rem; border-radius: 4px;">📅 ${isManualSalesCard ? 'SALES DATASET' : 'PERIOD-DEPENDENT DATA'}</span>`;
 
       const scopeNote = isMaster
         ? `<span id="scopeNote_${file.id}" style="color: #7C3AED; font-size: 0.76rem; font-weight: 600;">Persistent Master Upsert</span>`
-        : `<span id="scopeNote_${file.id}" style="color: #0284C7; font-size: 0.76rem; font-weight: 600;">Bound to: <strong>${escapeHtml(activePeriod ? (activePeriod.period_name || ('Period ' + activePeriod.period_id)) : 'Active Period')}</strong></span>`;
+        : `<span id="scopeNote_${file.id}" style="color: #0284C7; font-size: 0.76rem; font-weight: 600;">${isManualSalesCard ? 'Customer DB: <strong>public.sales</strong>' : `Bound to: <strong>${escapeHtml(activePeriod ? (activePeriod.period_name || ('Period ' + activePeriod.period_id)) : 'Active Period')}</strong>`}</span>`;
 
       // Build Single TARGET DATASET Dropdown Options
       const datasetSelectOptions = targetDatasetOptions.map(d => {
-        const isSelected = (
-          (file.target_table && d.table_name.toLowerCase() === file.target_table.toLowerCase()) ||
-          (file.category && d.key === file.category.key) ||
-          (file.sheet_name && d.sheet_name === file.sheet_name)
-        );
+        const isSelected = isManualSalesCard
+          ? d.table_name.toLowerCase() === 'sales'
+          : (
+            (file.target_table && d.table_name.toLowerCase() === file.target_table.toLowerCase()) ||
+            (file.category && d.key === file.category.key) ||
+            (file.sheet_name && d.sheet_name !== '' && d.sheet_name === file.sheet_name)
+          );
         return `<option value="${escapeHtml(d.table_name)}" ${isSelected ? 'selected' : ''}>${escapeHtml(d.display_label || (d.name + ' (' + d.table_name + ')'))}</option>`;
       }).join('');
 
@@ -324,7 +373,9 @@
         <div class="analysis-result-card" style="display: flex; align-items: center; justify-content: space-between; padding: 1rem 1.25rem; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); margin-bottom: 0.75rem; gap: 1rem;">
           
           <div style="display: flex; align-items: center; gap: 0.75rem;">
-            <input type="checkbox" class="sheet-checkbox" data-file-id="${file.id}" checked onchange="updateImportBtnCount()" style="cursor: pointer; width: 17px; height: 17px; accent-color: #0284C7;">
+            ${isManualSalesCard
+              ? `<input type="radio" name="salesWorksheetSelect" class="sheet-checkbox sales-sheet-radio" data-file-id="${file.id}" onchange="onSalesWorksheetSelect(${file.id})" style="cursor: pointer; width: 17px; height: 17px; accent-color: #0284C7;" title="Select this worksheet for Sales import">`
+              : `<input type="checkbox" class="sheet-checkbox" data-file-id="${file.id}" checked onchange="updateImportBtnCount()" style="cursor: pointer; width: 17px; height: 17px; accent-color: #0284C7;">`}
             <div class="file-ext-badge" style="background: #0284C7; color: #FFFFFF; font-size: 0.72rem; font-weight: 700; padding: 0.3rem 0.6rem; border-radius: 6px; letter-spacing: 0.04em;">${escapeHtml(file.sheet_name ? 'SHEET' : file.type)}</div>
           </div>
 
@@ -364,7 +415,7 @@
           </div>
 
           <div class="action-col" style="display: flex; align-items: center;">
-            <button type="button" class="btn-action-sm" onclick="previewFile(${file.id})" style="padding: 0.5rem 1rem; background: #F8FAFC; color: #0284C7; border: 1px solid #BAE6FD; border-radius: 6px; font-weight: 700; font-size: 0.84rem; cursor: pointer; transition: all 0.2s ease; white-space: nowrap;">
+            <button type="button" class="btn-action-sm" id="previewBtn_${file.id}" ${isManualSalesCard ? 'disabled title="Manually select this worksheet first"' : ''} onclick="previewFile(${file.id})" style="padding: 0.5rem 1rem; background: #F8FAFC; color: #0284C7; border: 1px solid #BAE6FD; border-radius: 6px; font-weight: 700; font-size: 0.84rem; cursor: ${isManualSalesCard ? 'not-allowed' : 'pointer'}; opacity: ${isManualSalesCard ? '0.5' : '1'}; transition: all 0.2s ease; white-space: nowrap;">
               Preview & Map
             </button>
           </div>
@@ -439,6 +490,41 @@
       }
     }
   }
+  async function onSalesWorksheetSelect(fileId) {
+    analyzedWorksheets.forEach(f => {
+      const btn = $(`#previewBtn_${f.id}`);
+      const isSelected = String(f.id) === String(fileId);
+      f.selected = isSelected;
+      if (btn) {
+        btn.disabled = !isSelected;
+        btn.style.cursor = isSelected ? 'pointer' : 'not-allowed';
+        btn.style.opacity = isSelected ? '1' : '0.5';
+        btn.title = isSelected ? 'Preview and map selected Sales worksheet' : 'Manually select this worksheet first';
+      }
+    });
+
+    const chosen = analyzedWorksheets.find(f => String(f.id) === String(fileId));
+    const statusEl = $('#salesSelectionStatus');
+    if (statusEl && chosen) {
+      statusEl.style.color = '#15803D';
+      statusEl.textContent = `Selected worksheet: ${chosen.sheet_name || chosen.name}`;
+    }
+
+    // Bind explicitly selected worksheet to Sales (public.sales) on server
+    try {
+      const fd = new FormData();
+      fd.append('action', 'update_classification');
+      fd.append('file_id', fileId);
+      fd.append('target_dataset', 'sales');
+      await fetch('api/upload_api.php', { method: 'POST', body: fd });
+    } catch (e) {
+      console.error('Failed to bind selected Sales worksheet:', e);
+    }
+
+    updateImportBtnCount();
+  }
+  window.onSalesWorksheetSelect = onSalesWorksheetSelect;
+
   window.updateImportBtnCount = updateImportBtnCount;
 
   async function onTargetDatasetChange(selectEl, fileId) {
@@ -446,18 +532,21 @@
     const targetDef = targetDatasetOptions.find(d => d.key === targetKeyOrTable || d.table_name === targetKeyOrTable);
     const targetTable = targetDef ? targetDef.table_name : targetKeyOrTable;
     const isMaster = isMasterDataset(targetTable);
+    const isSales = String(targetTable || '').toLowerCase() === 'sales';
 
     // Update in-memory worksheet state
     const fIdx = analyzedWorksheets.findIndex(f => f.id == fileId);
     if (fIdx !== -1) {
       analyzedWorksheets[fIdx].target_table = targetTable;
       analyzedWorksheets[fIdx].dataset_type = isMaster ? 'MASTER' : 'TRANSACTION';
+      analyzedWorksheets[fIdx].has_saved_mapping = false;
     }
 
     // Update DOM card elements
     const badgeEl = $(`#badge_${fileId}`);
     const scopeNoteEl = $(`#scopeNote_${fileId}`);
     const targetTagEl = $(`#targetTag_${fileId}`);
+    const savedMapTagEl = $(`#savedMapTag_${fileId}`);
 
     if (badgeEl) {
       if (isMaster) {
@@ -469,7 +558,7 @@
         badgeEl.style.background = '#EFF6FF';
         badgeEl.style.border = '1px solid #BFDBFE';
         badgeEl.style.color = '#0284C7';
-        badgeEl.innerHTML = '📅 PERIOD-DEPENDENT DATA';
+        badgeEl.innerHTML = isSales ? '📅 SALES DATASET' : '📅 PERIOD-DEPENDENT DATA';
       }
     }
 
@@ -479,12 +568,18 @@
         scopeNoteEl.innerHTML = 'Persistent Master Upsert';
       } else {
         scopeNoteEl.style.color = '#0284C7';
-        scopeNoteEl.innerHTML = `Bound to: <strong>${escapeHtml(activePeriod ? (activePeriod.period_name || ('Period ' + activePeriod.period_id)) : 'Active Period')}</strong>`;
+        scopeNoteEl.innerHTML = isSales
+          ? 'Customer DB: <strong>public.sales</strong>'
+          : `Bound to: <strong>${escapeHtml(activePeriod ? (activePeriod.period_name || ('Period ' + activePeriod.period_id)) : 'Active Period')}</strong>`;
       }
     }
 
     if (targetTagEl) {
       targetTagEl.innerHTML = `Target: <code style="background: transparent; color: #166534; font-weight: 700; padding: 0;">${escapeHtml(targetTable)}</code>`;
+    }
+
+    if (savedMapTagEl) {
+      savedMapTagEl.style.display = 'none';
     }
 
     // Persist to server
@@ -1707,7 +1802,7 @@
   }
   window.viewImportErrors = viewImportErrors;
 
-  function showImportFailureModal(title, message, uploadId = null, violations = null) {
+  function showImportFailureModal(title, message, uploadId = null, violations = null, refreshOnClose = false) {
     ensureModalStyles();
     document.querySelectorAll('.c360-modal-backdrop').forEach(el => el.remove());
 
@@ -1728,7 +1823,7 @@
                 ${uploadId ? `<span class="c360-chip" style="background: rgba(255,255,255,0.2); color: #FFF;">Run ID: #${uploadId}</span>` : ''}
               </div>
             </div>
-            <button class="c360-btn-close" onclick="this.closest('.c360-modal-backdrop').remove()">&times;</button>
+            <button class="c360-btn-close" onclick="window.closeImportModal(this.closest('.c360-modal-backdrop'), ${refreshOnClose ? 'true' : 'false'})">&times;</button>
           </div>
 
           <div class="c360-modal-body" style="padding: 1.75rem;">
@@ -1762,7 +1857,7 @@
           </div>
 
           <div class="c360-modal-foot" style="justify-content: flex-end;">
-            <button class="c360-btn-ghost" onclick="this.closest('.c360-modal-backdrop').remove()">Dismiss</button>
+            <button class="c360-btn-ghost" onclick="window.closeImportModal(this.closest('.c360-modal-backdrop'), ${refreshOnClose ? 'true' : 'false'})">Dismiss</button>
           </div>
         </div>
       </div>
@@ -1772,15 +1867,17 @@
   }
   window.showImportFailureModal = showImportFailureModal;
 
-  function showImportSummaryModal(result, uploadId) {
+  function showImportSummaryModal(result, uploadId, options = {}) {
     ensureModalStyles();
     document.querySelectorAll('.c360-modal-backdrop').forEach(el => el.remove());
 
     const hasErrors = (result.failed || 0) > 0;
     const dbName = result.database_name || 'Customer DB';
+    const isSalesOnly = Boolean(options.isSalesOnly || lastImportWasSalesOnly);
+    const salesUrl = (window.cost360BaseUrlPrefix || '') + 'sales-master.php';
 
     const modalHtml = `
-      <div class="c360-modal-backdrop" onclick="this.remove()">
+      <div class="c360-modal-backdrop" onclick="window.closeImportModal(this, true)">
         <div class="c360-preview-dialog" onclick="event.stopPropagation()" style="max-width: 680px;">
           <div class="c360-modal-head" style="${hasErrors ? 'background: linear-gradient(135deg, #92400E 0%, #B45309 100%);' : 'background: linear-gradient(135deg, #065F46 0%, #047857 100%);'}">
             <div>
@@ -1795,7 +1892,7 @@
                 ${result.period ? `<span class="c360-chip" style="background: rgba(255,255,255,0.2); color: #FFF;">Period: <strong>${escapeHtml(result.period)}</strong></span>` : ''}
               </div>
             </div>
-            <button class="c360-btn-close" onclick="this.closest('.c360-modal-backdrop').remove()">&times;</button>
+            <button class="c360-btn-close" onclick="window.closeImportModal(this.closest('.c360-modal-backdrop'), true)">&times;</button>
           </div>
 
           <div class="c360-modal-body" style="padding: 1.75rem;">
@@ -1864,13 +1961,13 @@
           </div>
 
           <div class="c360-modal-foot">
-            <button type="button" class="c360-btn-secondary" style="background: #F0FDF4; border: 1px solid #86EFAC; color: #166534; font-weight: 700;" onclick="this.closest('.c360-modal-backdrop').remove(); window.openFinancialReconciliationModal(0.00);">
-              ⚖️ Reconcile Trial Balance
-            </button>
+            ${isSalesOnly
+              ? `<a href="${salesUrl}" class="c360-btn-secondary" style="background: #EFF6FF; border: 1px solid #BFDBFE; color: #1E40AF; font-weight: 700; text-decoration: none;">View Sales Master &rarr;</a>`
+              : `<button type="button" class="c360-btn-secondary" style="background: #F0FDF4; border: 1px solid #86EFAC; color: #166534; font-weight: 700;" onclick="this.closest('.c360-modal-backdrop').remove(); window.openFinancialReconciliationModal(0.00);">⚖️ Reconcile Trial Balance</button>`}
             <a href="dashboard.php?page=history" class="c360-btn-secondary" style="text-decoration: none;">
               Go to Import History &rarr;
             </a>
-            <button class="c360-btn-ghost" onclick="this.closest('.c360-modal-backdrop').remove()">Close</button>
+            <button class="c360-btn-ghost" onclick="window.closeImportModal(this.closest('.c360-modal-backdrop'), true)">Close</button>
           </div>
         </div>
       </div>
@@ -2143,12 +2240,13 @@
           'Import Execution Failed',
           result.message || 'Import failed.',
           result.upload_id || currentUploadRunId,
-          result.violations || null
+          result.violations || null,
+          true
         );
         return;
       }
 
-      showImportSummaryModal(result, result.upload_id || currentUploadRunId);
+      showImportSummaryModal(result, result.upload_id || currentUploadRunId, { isSalesOnly: lastImportWasSalesOnly });
     } catch (err) {
       importBtn.disabled = false;
       importBtn.innerHTML = `Confirm & Import (${selectedIds.length} Selected)`;
@@ -2166,9 +2264,9 @@
 
     const selectedIds = selectedCheckboxes.map(cb => cb.getAttribute('data-file-id'));
 
-    // Check if any selected worksheet is period-dependent
+    // Check if any selected worksheet is period-dependent (Sales inv_dt is independent of global accounting period lock)
     const hasTxSelected = analyzedWorksheets.some(f => 
-      selectedIds.includes(String(f.id)) && !isMasterDataset(f.target_table)
+      selectedIds.includes(String(f.id)) && !isMasterDataset(f.target_table) && String(f.target_table || '').toLowerCase() !== 'sales'
     );
 
     if (hasTxSelected) {
@@ -2230,9 +2328,19 @@
       }
     }
 
-    const confirmMsg = hasTxSelected 
-      ? `Are you sure you want to import ${selectedIds.length} worksheet(s) using the active accounting period "${activePeriod.period_name}" (${formatDisplayRange(activePeriod.start_date, activePeriod.end_date)}) into your dedicated Customer Database?\n\nMaster data will be upserted idempotently, and period-dependent transactions will be scoped to the active global period.`
-      : `Are you sure you want to import ${selectedIds.length} master data worksheet(s) into your dedicated Customer Database?\n\nMaster data records will be inserted or updated idempotently.`;
+    const hasSalesSelected = analyzedWorksheets.some(f =>
+      selectedIds.includes(String(f.id)) && String(f.target_table || '').toLowerCase() === 'sales'
+    );
+    const hasMasterSelected = analyzedWorksheets.some(f =>
+      selectedIds.includes(String(f.id)) && isMasterDataset(f.target_table)
+    );
+    lastImportWasSalesOnly = (hasSalesSelected && !hasTxSelected && !hasMasterSelected);
+
+    const confirmMsg = lastImportWasSalesOnly
+      ? `Are you sure you want to import ${selectedIds.length} Sales worksheet(s) into the selected customer's public.sales table?\n\nAll valid invoice line items (including multiple rows sharing the same invoice number) will be inserted.`
+      : (hasTxSelected
+        ? `Are you sure you want to import ${selectedIds.length} worksheet(s) using the active accounting period "${activePeriod.period_name}" (${formatDisplayRange(activePeriod.start_date, activePeriod.end_date)}) into your dedicated Customer Database?\n\nMaster data will be upserted idempotently, and period-dependent transactions will be scoped to the active global period.`
+        : `Are you sure you want to import ${selectedIds.length} master data worksheet(s) into your dedicated Customer Database?\n\nMaster data records will be inserted or updated idempotently.`);
 
     if (!confirm(confirmMsg)) {
       return;
