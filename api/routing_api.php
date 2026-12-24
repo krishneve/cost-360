@@ -87,6 +87,7 @@ $actionPermissionMap = [
     'delete'            => 'can_delete',
     'import_preview'    => 'can_create',
     'import_commit'     => 'can_create',
+    'labour_hours'      => 'can_view',
     'download_template' => 'can_view',
     'export_excel'      => 'can_export'
 ];
@@ -262,7 +263,8 @@ try {
                 echo json_encode(['success' => false, 'error_code' => 'UPLOAD_ERROR', 'message' => 'File upload failed with error code ' . $file['error']]);
                 exit;
             }
-            $preview = previewRoutingExcelImport($custPdo, $file['tmp_name'], $file['name'], $ctx);
+            $opTimeUnit = (string)($requestData['op_time_unit'] ?? '');
+            $preview = previewRoutingExcelImport($custPdo, $file['tmp_name'], $file['name'], $ctx, $opTimeUnit);
             echo json_encode(array_merge(['success' => true], $preview));
             break;
 
@@ -273,9 +275,30 @@ try {
                 echo json_encode(['success' => false, 'error_code' => 'EMPTY_ROWS', 'message' => 'No validated rows provided for import.']);
                 exit;
             }
-            $importRes = commitRoutingExcelImport($custPdo, $rows, $ctx);
+            $opTimeUnit = (string)($requestData['op_time_unit'] ?? '');
+            $importRes = commitRoutingExcelImport($custPdo, $rows, $ctx, $opTimeUnit);
             http_response_code(201);
             echo json_encode(array_merge(['success' => true], $importRes));
+            break;
+
+        case 'labour_hours':
+            $qtyRaw = $requestData['quantity'] ?? 1;
+            if (!is_numeric($qtyRaw) || (float)$qtyRaw < 0) {
+                http_response_code(422);
+                echo json_encode(['success' => false, 'error_code' => 'INVALID_QUANTITY', 'message' => 'Quantity must be a valid non-negative number.']);
+                exit;
+            }
+            $opFactor = isset($requestData['operator_factor']) && $requestData['operator_factor'] !== ''
+                ? (float)$requestData['operator_factor']
+                : null;
+            $calc = calculateRoutingHoursForSalesQuantity($custPdo, [
+                'location_code' => $requestData['location_code'] ?? '',
+                'plant_name'    => $requestData['plant_name'] ?? '',
+                'product_code'  => $requestData['product_code'] ?? '',
+                'item_no'       => $requestData['item_no'] ?? '',
+                'item_code'     => $requestData['item_code'] ?? ''
+            ], (float)$qtyRaw, $ctx, $opFactor);
+            echo json_encode(array_merge(['success' => true], $calc));
             break;
 
         case 'download_template':
@@ -302,7 +325,7 @@ try {
             $headers = [
                 'Company Code', 'Division Code', 'Location Code', 'Product Code',
                 'Item No', 'Item Code', 'Item Description', 'OP No', 'Operation Name',
-                'OP Time', 'Plant Name', 'Created At', 'Modified At'
+                'OP Time', 'OP Time Unit', 'OP Time (Hours)', 'Plant Name', 'Created At', 'Modified At'
             ];
             $sheetData = [];
             foreach ($exportRows as $r) {
@@ -317,6 +340,8 @@ try {
                     $r['op_no'] !== null && $r['op_no'] !== '' ? (int)$r['op_no'] : '',
                     $r['op_name'] ?? '',
                     ($r['op_time'] !== null && $r['op_time'] !== '') ? (float)$r['op_time'] : '',
+                    $r['op_time_unit'] ?? '',
+                    ($r['op_time_hours'] !== null && $r['op_time_hours'] !== '') ? (float)$r['op_time_hours'] : '',
                     $r['plant_name'] ?? '',
                     $r['created_at'] ?? '',
                     $r['modified_at'] ?? ''

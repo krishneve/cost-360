@@ -302,7 +302,21 @@
       document.getElementById('kpiDistinctItems').textContent = Number(summary.distinct_items || 0).toLocaleString();
       document.getElementById('kpiDistinctProducts').textContent = Number(summary.distinct_products || 0).toLocaleString();
       const opTimeVal = Number(summary.total_op_time || 0);
-      document.getElementById('kpiTotalOpTime').textContent = Number.isInteger(opTimeVal) ? opTimeVal.toLocaleString() : opTimeVal.toFixed(2);
+      const normHours = Number(summary.total_op_time_hours || 0);
+      const normCount = Number(summary.normalized_ops_count || 0);
+      const kpiEl = document.getElementById('kpiTotalOpTime');
+      const kpiSub = kpiEl ? kpiEl.nextElementSibling : null;
+      if (normCount > 0) {
+        kpiEl.textContent = `${this.formatHours(normHours)} hrs`;
+        if (kpiSub) {
+          kpiSub.textContent = `Normalized hours (${normCount} ops) · Raw sum: ${this.formatNumber(opTimeVal)}`;
+        }
+      } else {
+        kpiEl.textContent = Number.isInteger(opTimeVal) ? opTimeVal.toLocaleString() : opTimeVal.toFixed(2);
+        if (kpiSub) {
+          kpiSub.textContent = 'Cumulative OP Time across results';
+        }
+      }
     }
 
     renderTable() {
@@ -339,9 +353,17 @@
           ? `<div class="c360-item-meta">${this.esc(metaParts.join(' · '))}</div>`
           : '';
 
-        const opTimeText = (row.op_time !== null && row.op_time !== undefined && row.op_time !== '')
-          ? this.formatNumber(row.op_time)
-          : '<span style="color:#94A3B8;">—</span>';
+        let opTimeHtml = '<span style="color:#94A3B8;">—</span>';
+        if (row.op_time !== null && row.op_time !== undefined && row.op_time !== '') {
+          const origTxt = this.formatNumber(row.op_time);
+          const unitBadge = row.op_time_unit
+            ? `<span style="display:inline-block; margin-left:0.35rem; font-size:0.7rem; font-weight:700; color:#033665; background:#E0F2FE; padding:0.1rem 0.4rem; border-radius:4px;">${this.esc(row.op_time_unit)}</span>`
+            : '';
+          const hrsLine = (row.op_time_hours !== null && row.op_time_hours !== undefined && row.op_time_hours !== '')
+            ? `<div style="font-size:0.7rem; color:#64748B; font-weight:500;">${this.formatHours(row.op_time_hours)} hrs</div>`
+            : '';
+          opTimeHtml = `<div>${origTxt}${unitBadge}</div>${hrsLine}`;
+        }
 
         const opNameText = row.op_name
           ? this.esc(row.op_name)
@@ -365,7 +387,7 @@
             <td>${row.item_desc ? this.esc(row.item_desc) : '<span style="color:#94A3B8;">—</span>'}</td>
             <td><span class="c360-op-seq-pill">${this.esc(row.op_no ?? '—')}</span></td>
             <td style="font-weight: 600;">${opNameText}</td>
-            <td style="text-align: right; font-variant-numeric: tabular-nums; font-weight: 600;">${opTimeText}</td>
+            <td style="text-align: right; font-variant-numeric: tabular-nums; font-weight: 600;">${opTimeHtml}</td>
             <td>${row.plant_name ? this.esc(row.plant_name) : '<span style="color:#94A3B8;">—</span>'}</td>
             <td class="actions-cell"><div class="table-action-group">${actions.join('')}</div></td>
           </tr>`;
@@ -482,6 +504,8 @@
 
       const defaultLoc = document.getElementById('filterLocationCode')?.value || this.ctx.locationCode || '';
       this.populateLocationSelect('rtLocationCode', this.optionsCache.locations, '-- Select Location --', defaultLoc);
+      const unitEl = document.getElementById('rtBundleTimeUnit');
+      if (unitEl) unitEl.value = '';
 
       this.modalOps = [{ id: null, op_no: 10, op_name: '', op_time: '' }];
       this.renderOperationsBuilder();
@@ -503,6 +527,10 @@
         document.getElementById('rtItemCode').value = anchor.item_code || '';
         document.getElementById('rtItemDesc').value = anchor.item_desc || '';
         document.getElementById('rtPlantName').value = anchor.plant_name || '';
+
+        const unitsSet = [...new Set(ops.map(o => o.op_time_unit).filter(Boolean))];
+        const unitEl = document.getElementById('rtBundleTimeUnit');
+        if (unitEl) unitEl.value = unitsSet.length === 1 ? unitsSet[0] : '';
 
         this.modalOps = ops.map(op => ({
           id: op.id,
@@ -603,6 +631,7 @@
       const itemCode = document.getElementById('rtItemCode').value.trim();
       const itemDesc = document.getElementById('rtItemDesc').value.trim();
       const plantName = document.getElementById('rtPlantName').value.trim();
+      const bundleTimeUnit = document.getElementById('rtBundleTimeUnit')?.value.trim() || '';
 
       if (!itemNo) {
         this.showToast('Item No is required.', 'warning');
@@ -653,6 +682,7 @@
             item_code: itemCode,
             item_desc: itemDesc,
             plant_name: plantName,
+            op_time_unit: bundleTimeUnit,
             operations: this.modalOps
           })
         });
@@ -691,6 +721,8 @@
         document.getElementById('rtSingleOpNo').value = a.op_no ?? '';
         document.getElementById('rtSingleOpName').value = a.op_name || '';
         document.getElementById('rtSingleOpTime').value = (a.op_time !== null && a.op_time !== undefined && a.op_time !== '') ? String(Number(a.op_time)) : '';
+        const singleUnitEl = document.getElementById('rtSingleOpTimeUnit');
+        if (singleUnitEl) singleUnitEl.value = a.op_time_unit || '';
         document.getElementById('rtSinglePlantName').value = a.plant_name || '';
 
         document.getElementById('routingSingleEditModal').classList.add('open');
@@ -729,6 +761,7 @@
             op_no: document.getElementById('rtSingleOpNo').value.trim(),
             op_name: document.getElementById('rtSingleOpName').value.trim(),
             op_time: document.getElementById('rtSingleOpTime').value.trim(),
+            op_time_unit: document.getElementById('rtSingleOpTimeUnit')?.value.trim() || '',
             plant_name: document.getElementById('rtSinglePlantName').value.trim()
           })
         });
@@ -753,6 +786,7 @@
         const res = await this.fetchJson(`${this.apiUrl}?action=get&id=${Number(id)}`);
         const a = res.data.anchor;
         const ops = res.data.operations || [];
+        const totals = res.data.totals || {};
         this.currentViewId = Number(a.id);
 
         const itemLabel = a.item_no || a.item_code || a.product_code || ('ID #' + a.id);
@@ -776,14 +810,28 @@
           };
         }
 
-        const opsRowsHtml = ops.map(op => `
-          <tr>
-            <td><span class="c360-op-seq-pill">${this.esc(op.op_no ?? '—')}</span></td>
-            <td style="font-weight: 600;">${this.esc(op.op_name || '—')}</td>
-            <td style="text-align: right; font-variant-numeric: tabular-nums;">${(op.op_time !== null && op.op_time !== undefined && op.op_time !== '') ? this.formatNumber(op.op_time) : '—'}</td>
-            <td>${this.esc(op.plant_name || '—')}</td>
-          </tr>
-        `).join('');
+        const opsRowsHtml = ops.map(op => {
+          const rawCell = (op.op_time !== null && op.op_time !== undefined && op.op_time !== '')
+            ? `${this.formatNumber(op.op_time)}${op.op_time_unit ? ' <span style="font-size:0.72rem; color:#033665; font-weight:700;">' + this.esc(op.op_time_unit) + '</span>' : ''}`
+            : '—';
+          const hrsCell = (op.op_time_hours !== null && op.op_time_hours !== undefined && op.op_time_hours !== '')
+            ? `${this.formatHours(op.op_time_hours)} hrs`
+            : '—';
+          return `
+            <tr>
+              <td><span class="c360-op-seq-pill">${this.esc(op.op_no ?? '—')}</span></td>
+              <td style="font-weight: 600;">${this.esc(op.op_name || '—')}</td>
+              <td style="text-align: right; font-variant-numeric: tabular-nums;">${rawCell}</td>
+              <td style="text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; color: #033665;">${hrsCell}</td>
+              <td>${this.esc(op.plant_name || '—')}</td>
+            </tr>
+          `;
+        }).join('');
+
+        const exactHrsPerPiece = Number(totals.exact_total_op_time_hours || 0);
+        const normalizedCount = Number(totals.normalized_ops_count || 0);
+        const unconvertedCount = Number(totals.unconverted_ops_count || 0);
+        const unitsLabel = (totals.units_used || []).length ? totals.units_used.join(', ') : 'Legacy / Unspecified';
 
         document.getElementById('rtViewBody').innerHTML = `
           <div class="c360-form-section">
@@ -801,7 +849,10 @@
           </div>
 
           <div class="c360-form-section">
-            <div class="c360-form-section-title"><span>Manufacturing Operations Sequence (${ops.length})</span></div>
+            <div class="c360-form-section-title">
+              <span>Manufacturing Operations Sequence (${ops.length})</span>
+              <span style="font-size:0.75rem; font-weight:600; color:var(--c360-text-secondary);">Unit(s): ${this.esc(unitsLabel)}</span>
+            </div>
             <div class="table-responsive">
               <table class="c360-rt-table">
                 <thead>
@@ -809,11 +860,26 @@
                     <th>OP No</th>
                     <th>Operation Name</th>
                     <th style="text-align:right;">OP Time</th>
+                    <th style="text-align:right;">Normalized (Hours)</th>
                     <th>Plant Name</th>
                   </tr>
                 </thead>
                 <tbody>${opsRowsHtml}</tbody>
               </table>
+            </div>
+            <div style="margin-top:0.75rem; padding:0.75rem 0.9rem; background:#F0F9FF; border:1px solid #BAE6FD; border-radius:6px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.75rem;">
+              <div>
+                <div style="font-size:0.72rem; font-weight:700; color:#0369A1; text-transform:uppercase;">Total Routing Hours Per Piece (Sales Labour Basis)</div>
+                <div style="font-size:1rem; font-weight:800; color:#033665; margin-top:0.15rem;">
+                  ${normalizedCount > 0 ? `${this.formatHours(exactHrsPerPiece)} Hours / piece` : 'No normalized unit assigned yet'}
+                  ${unconvertedCount > 0 ? `<span style="font-size:0.74rem; font-weight:600; color:#B45309; margin-left:0.5rem;">(${unconvertedCount} legacy op(s) without unit)</span>` : ''}
+                </div>
+              </div>
+              <div style="display:flex; align-items:center; gap:0.5rem; font-size:0.8rem;">
+                <label for="rtViewSalesQty" style="font-weight:700; color:#033665;">Qty:</label>
+                <input type="number" min="0" step="1" id="rtViewSalesQty" value="100" style="width:82px; height:30px; padding:0.2rem 0.45rem; border:1px solid #93C5FD; border-radius:5px; font-weight:700; text-align:right;" oninput="routingMaster.updateViewQtyTotal(${exactHrsPerPiece})">
+                <span style="font-weight:700; color:#033665;">= <span id="rtViewQtyHoursTotal">${this.formatHours(exactHrsPerPiece * 100)}</span> hrs</span>
+              </div>
             </div>
           </div>
 
@@ -832,6 +898,14 @@
       } catch (err) {
         this.showToast(err.message, 'error');
       }
+    }
+
+    updateViewQtyTotal(exactHrsPerPiece) {
+      const qtyEl = document.getElementById('rtViewSalesQty');
+      const outEl = document.getElementById('rtViewQtyHoursTotal');
+      if (!qtyEl || !outEl) return;
+      const qty = Math.max(0, Number(qtyEl.value || 0));
+      outEl.textContent = this.formatHours(Number(exactHrsPerPiece || 0) * qty);
     }
 
     closeViewModal() {
@@ -928,7 +1002,12 @@
     openImportModal() {
       this.selectedImportFile = null;
       this.importPreviewRows = [];
+      this.selectedImportUnit = '';
       document.getElementById('rtImportFileInput').value = '';
+      const unitSel = document.getElementById('rtImportTimeUnit');
+      if (unitSel) unitSel.value = '';
+      const errBox = document.getElementById('rtImportUnitError');
+      if (errBox) { errBox.style.display = 'none'; errBox.textContent = ''; }
       document.getElementById('rtSelectedFileBar').style.display = 'none';
       document.getElementById('rtImportPreviewSection').style.display = 'none';
       document.getElementById('rtImportConfirmCheck').checked = false;
@@ -938,6 +1017,25 @@
 
     closeImportModal() {
       document.getElementById('routingImportModal').classList.remove('open');
+    }
+
+    onImportUnitChange() {
+      const unit = document.getElementById('rtImportTimeUnit')?.value.trim() || '';
+      const errBox = document.getElementById('rtImportUnitError');
+      if (errBox && unit) {
+        errBox.style.display = 'none';
+        errBox.textContent = '';
+      }
+      this.selectedImportUnit = unit;
+      if (this.selectedImportFile) {
+        if (unit) {
+          this.previewImportFile();
+        } else {
+          document.getElementById('rtImportPreviewSection').style.display = 'none';
+          document.getElementById('rtImportConfirmCheck').checked = false;
+          document.getElementById('btnCommitImport').disabled = true;
+        }
+      }
     }
 
     onImportFileSelected(file) {
@@ -952,6 +1050,21 @@
     }
 
     async previewImportFile() {
+      const unit = document.getElementById('rtImportTimeUnit')?.value.trim() || '';
+      const errBox = document.getElementById('rtImportUnitError');
+      if (!unit) {
+        const msg = 'Please select an OPTime Unit (Seconds, Minutes, or Hours) before previewing or importing.';
+        if (errBox) {
+          errBox.textContent = msg;
+          errBox.style.display = 'block';
+        }
+        this.showToast(msg, 'warning');
+        return;
+      }
+      if (errBox) {
+        errBox.style.display = 'none';
+        errBox.textContent = '';
+      }
       if (!this.selectedImportFile) {
         this.showToast('Please select a file first.', 'warning');
         return;
@@ -964,6 +1077,7 @@
       try {
         const formData = new FormData();
         formData.append('file', this.selectedImportFile);
+        formData.append('op_time_unit', unit);
 
         const resp = await fetch(`${this.apiUrl}?action=import_preview`, {
           method: 'POST',
@@ -974,15 +1088,24 @@
           throw new Error(res.message || 'Failed to parse file.');
         }
 
+        const activeUnit = res.op_time_unit || unit;
+        this.selectedImportUnit = activeUnit;
         const rows = res.rows || [];
         this.importPreviewRows = rows.filter(r => r.valid);
 
         const summaryEl = document.getElementById('rtImportSummary');
         summaryEl.innerHTML = `
+          <span class="c360-import-pill" style="background:#EFF6FF; color:#033665; border:1px solid #93C5FD;">OPTime Unit: ${this.esc(activeUnit)}</span>
           <span class="c360-import-pill" style="background:#EFF6FF; color:#1D4ED8; border:1px solid #BFDBFE;">Total Rows: ${res.total_rows}</span>
           <span class="c360-import-pill" style="background:#ECFDF5; color:#059669; border:1px solid #A7F3D0;">Valid: ${res.valid_rows}</span>
           <span class="c360-import-pill" style="background:${res.error_rows > 0 ? '#FEF2F2' : '#F1F5F9'}; color:${res.error_rows > 0 ? '#DC2626' : '#64748B'}; border:1px solid ${res.error_rows > 0 ? '#FECACA' : '#E2E8F0'};">Errors: ${res.error_rows}</span>
+          <span class="c360-import-pill" style="background:#F0FDF4; color:#166534; border:1px solid #BBF7D0;">Valid Total: ${this.formatNumber(res.total_op_time ?? 0)} ${this.esc(activeUnit)} (${this.formatHours(res.exact_total_op_time_hours ?? res.total_op_time_hours ?? 0)} hrs)</span>
         `;
+
+        const noticeEl = document.getElementById('rtImportUnitNotice');
+        if (noticeEl) {
+          noticeEl.innerHTML = `<strong>Selected Unit: ${this.esc(activeUnit)}</strong> &mdash; Selected unit applies to all OPTime values in this uploaded file.`;
+        }
 
         const previewBody = document.getElementById('rtImportPreviewBody');
         previewBody.innerHTML = rows.length ? rows.map(r => `
@@ -995,6 +1118,8 @@
             <td><span class="c360-op-seq-pill">${this.esc(r.op_no ?? '—')}</span></td>
             <td>${this.esc(r.op_name || '—')}</td>
             <td style="text-align:right;">${(r.op_time !== null && r.op_time !== undefined && r.op_time !== '') ? this.formatNumber(r.op_time) : '—'}</td>
+            <td>${this.esc(r.op_time_unit || activeUnit)}</td>
+            <td style="text-align:right; font-weight:600; color:#033665;">${(r.op_time_hours !== null && r.op_time_hours !== undefined && r.op_time_hours !== '') ? this.formatHours(r.op_time_hours) : '—'}</td>
             <td>${this.esc(r.plant_name || '—')}</td>
             <td>
               ${r.valid
@@ -1002,7 +1127,7 @@
                 : `<span style="color:#DC2626; font-weight:700;">${this.esc((r.errors || []).join('; '))}</span>`}
             </td>
           </tr>
-        `).join('') : '<tr><td colspan="10" style="text-align:center; padding:1.5rem;">No data rows found in file.</td></tr>';
+        `).join('') : '<tr><td colspan="12" style="text-align:center; padding:1.5rem;">No data rows found in file.</td></tr>';
 
         const confirmWrap = document.getElementById('rtImportConfirmWrap');
         const confirmLabel = document.getElementById('rtImportConfirmLabel');
@@ -1012,7 +1137,7 @@
 
         if (this.importPreviewRows.length > 0) {
           confirmWrap.style.display = 'flex';
-          confirmLabel.textContent = `I have reviewed the preview and confirm importing ${this.importPreviewRows.length} valid routing row(s)${res.error_rows > 0 ? ` (${res.error_rows} error row(s) will be skipped)` : ''}.`;
+          confirmLabel.textContent = `I have reviewed the preview and confirm importing ${this.importPreviewRows.length} valid routing row(s) using unit "${activeUnit}"${res.error_rows > 0 ? ` (${res.error_rows} error row(s) will be skipped)` : ''}.`;
         } else {
           confirmWrap.style.display = 'none';
         }
@@ -1032,6 +1157,11 @@
     }
 
     async commitImport() {
+      const unit = document.getElementById('rtImportTimeUnit')?.value.trim() || this.selectedImportUnit || '';
+      if (!unit) {
+        this.showToast('Please select an OPTime Unit before importing.', 'warning');
+        return;
+      }
       if (!this.importPreviewRows.length) return;
       const btn = document.getElementById('btnCommitImport');
       btn.disabled = true;
@@ -1041,7 +1171,7 @@
         const res = await this.fetchJson(`${this.apiUrl}?action=import_commit`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ rows: this.importPreviewRows })
+          body: JSON.stringify({ rows: this.importPreviewRows, op_time_unit: unit })
         });
         this.showToast(res.message || 'Routing imported successfully.', 'success');
         this.closeImportModal();
@@ -1072,6 +1202,12 @@
       const n = Number(val);
       if (isNaN(n)) return this.esc(val);
       return Number.isInteger(n) ? n.toLocaleString() : n.toLocaleString(undefined, { maximumFractionDigits: 4 });
+    }
+
+    formatHours(val) {
+      const n = Number(val);
+      if (isNaN(n)) return this.esc(val);
+      return n.toFixed(6);
     }
 
     formatTimestamp(ts) {
