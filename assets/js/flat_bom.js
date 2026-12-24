@@ -72,7 +72,7 @@
        ============================================================ */
     async loadOptions() {
       try {
-        const url = new URL(this.apiUrl, window.location.origin);
+        const url = new URL(this.apiUrl, window.location.href);
         url.searchParams.set('action', 'options');
         const data = await this.fetchJson(url.toString());
 
@@ -380,7 +380,7 @@
         params.set('page', String(this.page));
         params.set('limit', String(this.limit));
 
-        const url = new URL(this.apiUrl, window.location.origin);
+        const url = new URL(this.apiUrl, window.location.href);
         url.search = params.toString();
 
         const res = await this.fetchJson(url.toString());
