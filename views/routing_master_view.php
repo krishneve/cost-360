@@ -890,9 +890,18 @@ $ctxPeriodName   = (string)($activePeriodName ?? '');
         <div class="c360-form-section">
           <div class="c360-form-section-title">
             <span>Manufacturing Operations</span>
-            <button type="button" class="c360-btn-secondary" style="height: 30px; font-size: 0.76rem; padding: 0 0.75rem;" onclick="routingMaster.addOperationRow()">
-              + Add Operation
-            </button>
+            <div style="display: flex; align-items: center; gap: 0.5rem;">
+              <label for="rtBundleTimeUnit" style="font-size: 0.74rem; color: var(--c360-text-secondary); font-weight: 700;">OPTime Unit:</label>
+              <select id="rtBundleTimeUnit" class="c360-select" style="height: 30px; min-width: 130px; font-size: 0.76rem; padding: 0 0.5rem;">
+                <option value="">-- Optional / Unset --</option>
+                <option value="Seconds">Seconds</option>
+                <option value="Minutes">Minutes</option>
+                <option value="Hours">Hours</option>
+              </select>
+              <button type="button" class="c360-btn-secondary" style="height: 30px; font-size: 0.76rem; padding: 0 0.75rem;" onclick="routingMaster.addOperationRow()">
+                + Add Operation
+              </button>
+            </div>
           </div>
 
           <div style="overflow-x: auto;">
@@ -974,6 +983,15 @@ $ctxPeriodName   = (string)($activePeriodName ?? '');
             <input type="number" min="0" step="any" id="rtSingleOpTime" class="c360-input" placeholder="Optional">
           </div>
           <div class="c360-field-group">
+            <label class="c360-field-label" for="rtSingleOpTimeUnit">OP Time Unit</label>
+            <select id="rtSingleOpTimeUnit" class="c360-select">
+              <option value="">-- Unspecified / Preserve --</option>
+              <option value="Seconds">Seconds</option>
+              <option value="Minutes">Minutes</option>
+              <option value="Hours">Hours</option>
+            </select>
+          </div>
+          <div class="c360-field-group" style="grid-column: span 2;">
             <label class="c360-field-label" for="rtSinglePlantName">Plant Name</label>
             <input type="text" id="rtSinglePlantName" class="c360-input" list="modalPlantList" placeholder="Optional">
           </div>
@@ -1037,9 +1055,9 @@ $ctxPeriodName   = (string)($activePeriodName ?? '');
 
 <!-- MODAL 5: EXCEL IMPORT WITH PREVIEW & VALIDATION -->
 <div class="c360-modal-overlay" id="routingImportModal">
-  <div class="c360-modal-dialog" style="max-width: 920px;">
+  <div class="c360-modal-dialog" style="max-width: 1020px;">
     <div class="c360-modal-header">
-      <h3>Import Routing from Excel / CSV</h3>
+      <h3>Upload Routing Excel / CSV</h3>
       <button type="button" class="c360-modal-close-btn" onclick="routingMaster.closeImportModal()">&times;</button>
     </div>
     <div class="c360-modal-body">
@@ -1052,10 +1070,30 @@ $ctxPeriodName   = (string)($activePeriodName ?? '');
         </button>
       </div>
 
+      <!-- Mandatory OPTime Unit Selector -->
+      <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.75rem 0.95rem; background: #F8FAFC; border: 1px solid var(--c360-border); border-left: 4px solid #033665; border-radius: 6px;">
+        <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+          <label for="rtImportTimeUnit" style="font-size: 0.82rem; font-weight: 700; color: #033665;">
+            Select OPTime Unit <span style="color:#DC2626;">*</span>
+          </label>
+          <select id="rtImportTimeUnit" class="c360-select" style="min-width: 190px; height: 34px; font-weight: 600;" onchange="routingMaster.onImportUnitChange()">
+            <option value="">-- Select OPTime Unit --</option>
+            <option value="Seconds">Seconds</option>
+            <option value="Minutes">Minutes</option>
+            <option value="Hours">Hours</option>
+          </select>
+        </div>
+        <div style="font-size: 0.76rem; color: var(--c360-text-secondary); font-weight: 500;">
+          Selected unit applies to all OPTime values in this uploaded file. (Standard internal unit: <strong>Hours</strong>)
+        </div>
+      </div>
+
+      <div id="rtImportUnitError" style="display: none; padding: 0.55rem 0.8rem; background: #FEF2F2; border: 1px solid #FECACA; color: #DC2626; border-radius: 6px; font-size: 0.8rem; font-weight: 600;"></div>
+
       <div class="c360-dropzone" id="rtImportDropzone" onclick="document.getElementById('rtImportFileInput').click()">
         <div style="font-weight: 700; color: var(--c360-text-primary);">Click to choose an Excel (.xlsx) or CSV file, or drag &amp; drop here</div>
         <div style="font-size: 0.78rem; color: var(--c360-text-muted); margin-top: 0.25rem;">
-          Required columns: <code>ItemNo</code>, <code>OPNo</code>, <code>OPName</code> &bull; Optional: <code>Location Code</code>, <code>Product Code</code>, <code>ItemCode</code>, <code>ItemDesc</code>, <code>OPTime</code>, <code>Plant Name</code>
+          Columns: <code>ItemNo</code>, <code>ItemCode</code>, <code>ItemDesc</code>, <code>OPNo</code>, <code>OPName</code>, <code>OPTime</code>, <code>Plant Name</code> &bull; Optional: <code>Location Code</code>, <code>Product Code</code>
         </div>
         <input type="file" id="rtImportFileInput" accept=".xlsx,.csv" style="display: none;" onchange="routingMaster.onImportFileSelected(this.files[0])">
       </div>
@@ -1067,6 +1105,9 @@ $ctxPeriodName   = (string)($activePeriodName ?? '');
 
       <div id="rtImportPreviewSection" style="display: none; flex-direction: column; gap: 0.75rem;">
         <div class="c360-import-summary" id="rtImportSummary"></div>
+        <div style="font-size: 0.76rem; color: var(--c360-text-secondary); background: #F8FAFC; border: 1px solid var(--c360-border); padding: 0.45rem 0.75rem; border-radius: 6px;" id="rtImportUnitNotice">
+          Selected unit applies to all OPTime values in this uploaded file.
+        </div>
         <div class="table-responsive" style="max-height: 290px; overflow-y: auto;">
           <table class="c360-rt-table" style="font-size: 0.8rem;">
             <thead>
@@ -1079,6 +1120,8 @@ $ctxPeriodName   = (string)($activePeriodName ?? '');
                 <th>OP No</th>
                 <th>Operation Name</th>
                 <th style="text-align: right;">OP Time</th>
+                <th>Unit</th>
+                <th style="text-align: right;">Time (Hours)</th>
                 <th>Plant Name</th>
                 <th>Validation</th>
               </tr>

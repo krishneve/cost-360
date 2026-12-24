@@ -16,8 +16,64 @@ require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/masters.php';
 
 /**
- * Ensures `public.routing` has the exact 16 required columns and indexes
- * in the active Customer Database without dropping or altering existing data.
+ * Normalizes and validates an OPTime unit string ('Seconds', 'Minutes', 'Hours').
+ */
+function normalizeRoutingTimeUnit(?string $rawUnit, bool $required = false): ?string {
+    $trimmed = trim((string)($rawUnit ?? ''));
+    if ($trimmed === '') {
+        if ($required) {
+            throw new InvalidArgumentException("Please select an OPTime Unit (Seconds, Minutes, or Hours).");
+        }
+        return null;
+    }
+
+    $map = [
+        'seconds' => 'Seconds',
+        'second'  => 'Seconds',
+        'sec'     => 'Seconds',
+        's'       => 'Seconds',
+        'minutes' => 'Minutes',
+        'minute'  => 'Minutes',
+        'min'     => 'Minutes',
+        'm'       => 'Minutes',
+        'hours'   => 'Hours',
+        'hour'    => 'Hours',
+        'hr'      => 'Hours',
+        'hrs'     => 'Hours',
+        'h'       => 'Hours'
+    ];
+    $key = strtolower($trimmed);
+    if (!isset($map[$key])) {
+        throw new InvalidArgumentException("Invalid OPTime Unit '{$trimmed}'. Supported units: Seconds, Minutes, Hours.");
+    }
+    return $map[$key];
+}
+
+/**
+ * Converts a numeric OPTime in the given unit ('Seconds', 'Minutes', 'Hours') into normalized hours
+ * with 10 decimal places internally so summing operations stays accurate before display rounding.
+ */
+function convertRoutingOpTimeToHours(?float $opTime, ?string $unit): ?float {
+    if ($opTime === null || $unit === null || trim($unit) === '') {
+        return null;
+    }
+    if ($opTime < 0) {
+        throw new InvalidArgumentException("OPTime must be non-negative.");
+    }
+
+    $canonical = normalizeRoutingTimeUnit($unit, true);
+    if ($canonical === 'Seconds') {
+        return round($opTime / 3600.0, 10);
+    }
+    if ($canonical === 'Minutes') {
+        return round($opTime / 60.0, 10);
+    }
+    return round($opTime, 10);
+}
+
+/**
+ * Ensures `public.routing` has the required columns and indexes in the active Customer Database
+ * without dropping or altering existing data.
  */
 function ensureRoutingTableExists(PDO $custPdo): void {
     static $initialized = [];
@@ -39,6 +95,8 @@ function ensureRoutingTableExists(PDO $custPdo): void {
             op_no         INT,
             op_name       VARCHAR(255),
             op_time       NUMERIC(12,4),
+            op_time_unit  VARCHAR(20),
+            op_time_hours NUMERIC(18,10),
             plant_name    VARCHAR(255),
             created_at    TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
             created_by    BIGINT,
@@ -56,6 +114,8 @@ function ensureRoutingTableExists(PDO $custPdo): void {
         ALTER TABLE public.routing ADD COLUMN IF NOT EXISTS op_no INT;
         ALTER TABLE public.routing ADD COLUMN IF NOT EXISTS op_name VARCHAR(255);
         ALTER TABLE public.routing ADD COLUMN IF NOT EXISTS op_time NUMERIC(12,4);
+        ALTER TABLE public.routing ADD COLUMN IF NOT EXISTS op_time_unit VARCHAR(20);
+        ALTER TABLE public.routing ADD COLUMN IF NOT EXISTS op_time_hours NUMERIC(18,10);
         ALTER TABLE public.routing ADD COLUMN IF NOT EXISTS plant_name VARCHAR(255);
         ALTER TABLE public.routing ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP;
         ALTER TABLE public.routing ADD COLUMN IF NOT EXISTS created_by BIGINT;
@@ -394,6 +454,7 @@ function buildRoutingWhereClause(array $filters, array $ctx): array {
             COALESCE(item_desc, '') ILIKE :search OR
             COALESCE(op_name, '') ILIKE :search OR
             COALESCE(plant_name, '') ILIKE :search OR
+            COALESCE(op_time_unit, '') ILIKE :search OR
             CAST(COALESCE(op_no, 0) AS TEXT) ILIKE :search OR
             COALESCE(CAST(op_time AS TEXT), '') ILIKE :search
         )";
@@ -444,13 +505,18 @@ function listRoutingRecords(PDO $custPdo, array $filters, array $ctx): array {
             COUNT(*) AS total_rows,
             COUNT(DISTINCT NULLIF(COALESCE(NULLIF(item_no, ''), item_code, product_code), '')) AS distinct_items,
             COUNT(DISTINCT NULLIF(product_code, '')) AS distinct_products,
-            COALESCE(SUM(op_time), 0) AS total_op_time
+            COALESCE(SUM(op_time), 0) AS total_op_time,
+            COALESCE(SUM(op_time_hours), 0) AS total_op_time_hours,
+            COUNT(*) FILTER (WHERE op_time_hours IS NOT NULL) AS normalized_ops_count,
+            COUNT(*) FILTER (WHERE op_time IS NOT NULL AND op_time_unit IS NULL) AS legacy_unassigned_unit_count
         FROM public.routing
         {$whereSql}
     ");
     $summaryStmt->execute($params);
     $summary = $summaryStmt->fetch(PDO::FETCH_ASSOC) ?: [
-        'total_rows' => 0, 'distinct_items' => 0, 'distinct_products' => 0, 'total_op_time' => 0
+        'total_rows' => 0, 'distinct_items' => 0, 'distinct_products' => 0,
+        'total_op_time' => 0, 'total_op_time_hours' => 0,
+        'normalized_ops_count' => 0, 'legacy_unassigned_unit_count' => 0
     ];
     $total = (int)$summary['total_rows'];
 
@@ -467,6 +533,8 @@ function listRoutingRecords(PDO $custPdo, array $filters, array $ctx): array {
             op_no,
             op_name,
             op_time,
+            op_time_unit,
+            op_time_hours,
             plant_name,
             created_at,
             created_by,
@@ -501,10 +569,14 @@ function listRoutingRecords(PDO $custPdo, array $filters, array $ctx): array {
         'limit'       => $limit,
         'total_pages' => max(1, (int)ceil($total / $limit)),
         'summary'     => [
-            'total_operations'  => $total,
-            'distinct_items'    => (int)$summary['distinct_items'],
-            'distinct_products' => (int)$summary['distinct_products'],
-            'total_op_time'     => (float)$summary['total_op_time']
+            'total_operations'             => $total,
+            'distinct_items'               => (int)$summary['distinct_items'],
+            'distinct_products'            => (int)$summary['distinct_products'],
+            'total_op_time'                => (float)$summary['total_op_time'],
+            'total_op_time_hours'          => round((float)$summary['total_op_time_hours'], 6),
+            'exact_total_op_time_hours'    => (float)$summary['total_op_time_hours'],
+            'normalized_ops_count'         => (int)$summary['normalized_ops_count'],
+            'legacy_unassigned_unit_count' => (int)$summary['legacy_unassigned_unit_count']
         ]
     ];
 }
@@ -529,6 +601,8 @@ function fetchRoutingRecordsForExport(PDO $custPdo, array $filters, array $ctx):
             op_no,
             op_name,
             op_time,
+            op_time_unit,
+            op_time_hours,
             plant_name,
             created_at,
             modified_at
@@ -562,7 +636,7 @@ function getRoutingDetails(PDO $custPdo, int $id): ?array {
         SELECT
             id, company_code, division_code, location_code, product_code,
             item_no, item_code, item_desc,
-            op_no, op_name, op_time, plant_name,
+            op_no, op_name, op_time, op_time_unit, op_time_hours, plant_name,
             created_at, created_by, modified_at, modified_by
         FROM public.routing
         WHERE LOWER(COALESCE(company_code, '')) = LOWER(:comp)
@@ -609,9 +683,39 @@ function getRoutingDetails(PDO $custPdo, int $id): ?array {
     $anchor['created_by_name']  = !empty($anchor['created_by']) ? ($userMap[(int)$anchor['created_by']] ?? ('User #' . $anchor['created_by'])) : 'System';
     $anchor['modified_by_name'] = !empty($anchor['modified_by']) ? ($userMap[(int)$anchor['modified_by']] ?? ('User #' . $anchor['modified_by'])) : 'System';
 
+    $totalRaw = 0.0;
+    $totalHours = 0.0;
+    $normalizedCount = 0;
+    $legacyUnconvertedCount = 0;
+    $unitsSeen = [];
+    foreach ($operations as $op) {
+        if ($op['op_time'] !== null && $op['op_time'] !== '') {
+            $totalRaw += (float)$op['op_time'];
+        }
+        $u = trim((string)($op['op_time_unit'] ?? ''));
+        if ($u !== '') {
+            $unitsSeen[$u] = true;
+        }
+        if ($op['op_time_hours'] !== null && $op['op_time_hours'] !== '') {
+            $totalHours += (float)$op['op_time_hours'];
+            $normalizedCount++;
+        } elseif ($op['op_time'] !== null && $op['op_time'] !== '') {
+            $legacyUnconvertedCount++;
+        }
+    }
+
     return [
         'anchor'     => $anchor,
-        'operations' => $operations
+        'operations' => $operations,
+        'totals'     => [
+            'operation_count'          => count($operations),
+            'total_op_time'            => round($totalRaw, 4),
+            'total_op_time_hours'      => round($totalHours, 6),
+            'exact_total_op_time_hours'=> $totalHours,
+            'normalized_ops_count'     => $normalizedCount,
+            'unconverted_ops_count'    => $legacyUnconvertedCount,
+            'units_used'               => array_keys($unitsSeen)
+        ]
     ];
 }
 
@@ -698,6 +802,24 @@ function saveRoutingBundle(PDO $custPdo, array $payload, array $ctx): array {
         throw new InvalidArgumentException("At least one manufacturing operation is required.");
     }
 
+    $bundleUnit = normalizeRoutingTimeUnit($payload['op_time_unit'] ?? null, false);
+
+    $existingGroupIds = [];
+    $oldSnapshot = [];
+    if ($mode === 'update' || $anchorId !== null) {
+        if ($anchorId === null) {
+            throw new InvalidArgumentException("Routing record ID is required for update.");
+        }
+        $details = getRoutingDetails($custPdo, $anchorId);
+        if (!$details) {
+            throw new RuntimeException("Routing record ID {$anchorId} not found.");
+        }
+        foreach ($details['operations'] as $exOp) {
+            $existingGroupIds[(int)$exOp['id']] = $exOp;
+            $oldSnapshot[] = $exOp;
+        }
+    }
+
     $normalizedOps = [];
     $seenOpNos = [];
     foreach ($operations as $idx => $op) {
@@ -707,6 +829,10 @@ function saveRoutingBundle(PDO $custPdo, array $payload, array $ctx): array {
         $opName = trim((string)($op['op_name'] ?? ''));
         $rawOpTime = isset($op['op_time']) ? trim((string)$op['op_time']) : '';
         $opPlant = isset($op['plant_name']) ? trim((string)$op['plant_name']) : $defaultPlant;
+        $existingOp = ($opId !== null && isset($existingGroupIds[$opId])) ? $existingGroupIds[$opId] : null;
+        $rowUnit = array_key_exists('op_time_unit', $op)
+            ? normalizeRoutingTimeUnit($op['op_time_unit'], false)
+            : ($bundleUnit ?? normalizeRoutingTimeUnit($existingOp['op_time_unit'] ?? null, false));
 
         if ($rawOpNo === '' || !preg_match('/^\d+$/', $rawOpNo) || (int)$rawOpNo <= 0) {
             throw new InvalidArgumentException("Operation row #{$rowNum}: OP No must be a positive integer (e.g. 10, 20, 30).");
@@ -732,12 +858,18 @@ function saveRoutingBundle(PDO $custPdo, array $payload, array $ctx): array {
             $opTime = round((float)$rawOpTime, 4);
         }
 
+        $opTimeHours = ($opTime !== null && $rowUnit !== null)
+            ? convertRoutingOpTimeToHours($opTime, $rowUnit)
+            : null;
+
         $normalizedOps[] = [
-            'id'         => $opId,
-            'op_no'      => $opNo,
-            'op_name'    => $opName,
-            'op_time'    => $opTime,
-            'plant_name' => $opPlant !== '' ? $opPlant : null
+            'id'            => $opId,
+            'op_no'         => $opNo,
+            'op_name'       => $opName,
+            'op_time'       => $opTime,
+            'op_time_unit'  => $rowUnit,
+            'op_time_hours' => $opTimeHours,
+            'plant_name'    => $opPlant !== '' ? $opPlant : null
         ];
     }
 
@@ -745,23 +877,6 @@ function saveRoutingBundle(PDO $custPdo, array $payload, array $ctx): array {
 
     $custPdo->beginTransaction();
     try {
-        $existingGroupIds = [];
-        $oldSnapshot = [];
-
-        if ($mode === 'update' || $anchorId !== null) {
-            if ($anchorId === null) {
-                throw new InvalidArgumentException("Routing record ID is required for update.");
-            }
-            $details = getRoutingDetails($custPdo, $anchorId);
-            if (!$details) {
-                throw new RuntimeException("Routing record ID {$anchorId} not found.");
-            }
-            foreach ($details['operations'] as $exOp) {
-                $existingGroupIds[(int)$exOp['id']] = $exOp;
-                $oldSnapshot[] = $exOp;
-            }
-        }
-
         $excludeIds = array_keys($existingGroupIds);
         foreach ($normalizedOps as $op) {
             if (hasDuplicateRoutingOp($custPdo, $companyCode, $divisionCode, $locationCode, $productCode, $itemNo, $op['op_no'], $excludeIds)) {
@@ -786,6 +901,8 @@ function saveRoutingBundle(PDO $custPdo, array $payload, array $ctx): array {
                 op_no         = :op_no,
                 op_name       = :op_name,
                 op_time       = :op_time,
+                op_time_unit  = :op_time_unit,
+                op_time_hours = :op_time_hours,
                 plant_name    = :plant_name,
                 modified_at   = CURRENT_TIMESTAMP,
                 modified_by   = :uid
@@ -796,12 +913,12 @@ function saveRoutingBundle(PDO $custPdo, array $payload, array $ctx): array {
             INSERT INTO public.routing (
                 company_code, division_code, location_code, product_code,
                 item_no, item_code, item_desc,
-                op_no, op_name, op_time, plant_name,
+                op_no, op_name, op_time, op_time_unit, op_time_hours, plant_name,
                 created_at, created_by, modified_at, modified_by
             ) VALUES (
                 :comp, :div, :loc, :prod,
                 :item_no, :item_code, :item_desc,
-                :op_no, :op_name, :op_time, :plant_name,
+                :op_no, :op_name, :op_time, :op_time_unit, :op_time_hours, :plant_name,
                 CURRENT_TIMESTAMP, :uid, CURRENT_TIMESTAMP, :uid
             ) RETURNING id
         ");
@@ -810,37 +927,41 @@ function saveRoutingBundle(PDO $custPdo, array $payload, array $ctx): array {
         foreach ($normalizedOps as $op) {
             if ($op['id'] !== null && isset($existingGroupIds[$op['id']])) {
                 $updateStmt->execute([
-                    ':comp'       => $companyCode !== '' ? $companyCode : null,
-                    ':div'        => $divisionCode !== '' ? $divisionCode : null,
-                    ':loc'        => $locationCode !== '' ? $locationCode : null,
-                    ':prod'       => $productCode !== '' ? $productCode : null,
-                    ':item_no'    => $itemNo,
-                    ':item_code'  => $itemCode !== '' ? $itemCode : null,
-                    ':item_desc'  => $itemDesc !== '' ? $itemDesc : null,
-                    ':op_no'      => $op['op_no'],
-                    ':op_name'    => $op['op_name'],
-                    ':op_time'    => $op['op_time'],
-                    ':plant_name' => $op['plant_name'],
-                    ':uid'        => $userId > 0 ? $userId : null,
-                    ':id'         => $op['id']
+                    ':comp'          => $companyCode !== '' ? $companyCode : null,
+                    ':div'           => $divisionCode !== '' ? $divisionCode : null,
+                    ':loc'           => $locationCode !== '' ? $locationCode : null,
+                    ':prod'          => $productCode !== '' ? $productCode : null,
+                    ':item_no'       => $itemNo,
+                    ':item_code'     => $itemCode !== '' ? $itemCode : null,
+                    ':item_desc'     => $itemDesc !== '' ? $itemDesc : null,
+                    ':op_no'         => $op['op_no'],
+                    ':op_name'       => $op['op_name'],
+                    ':op_time'       => $op['op_time'],
+                    ':op_time_unit'  => $op['op_time_unit'],
+                    ':op_time_hours' => $op['op_time_hours'],
+                    ':plant_name'    => $op['plant_name'],
+                    ':uid'           => $userId > 0 ? $userId : null,
+                    ':id'            => $op['id']
                 ]);
                 $keptIds[] = $op['id'];
                 $savedIds[] = $op['id'];
                 $updatedCount++;
             } else {
                 $insertStmt->execute([
-                    ':comp'       => $companyCode !== '' ? $companyCode : null,
-                    ':div'        => $divisionCode !== '' ? $divisionCode : null,
-                    ':loc'        => $locationCode !== '' ? $locationCode : null,
-                    ':prod'       => $productCode !== '' ? $productCode : null,
-                    ':item_no'    => $itemNo,
-                    ':item_code'  => $itemCode !== '' ? $itemCode : null,
-                    ':item_desc'  => $itemDesc !== '' ? $itemDesc : null,
-                    ':op_no'      => $op['op_no'],
-                    ':op_name'    => $op['op_name'],
-                    ':op_time'    => $op['op_time'],
-                    ':plant_name' => $op['plant_name'],
-                    ':uid'        => $userId > 0 ? $userId : null
+                    ':comp'          => $companyCode !== '' ? $companyCode : null,
+                    ':div'           => $divisionCode !== '' ? $divisionCode : null,
+                    ':loc'           => $locationCode !== '' ? $locationCode : null,
+                    ':prod'          => $productCode !== '' ? $productCode : null,
+                    ':item_no'       => $itemNo,
+                    ':item_code'     => $itemCode !== '' ? $itemCode : null,
+                    ':item_desc'     => $itemDesc !== '' ? $itemDesc : null,
+                    ':op_no'         => $op['op_no'],
+                    ':op_name'       => $op['op_name'],
+                    ':op_time'       => $op['op_time'],
+                    ':op_time_unit'  => $op['op_time_unit'],
+                    ':op_time_hours' => $op['op_time_hours'],
+                    ':plant_name'    => $op['plant_name'],
+                    ':uid'           => $userId > 0 ? $userId : null
                 ]);
                 $savedIds[] = (int)$insertStmt->fetchColumn();
                 $insertedCount++;
@@ -923,6 +1044,9 @@ function updateSingleRoutingOperation(PDO $custPdo, int $id, array $payload, arr
     $rawOpNo      = trim((string)($payload['op_no'] ?? ''));
     $opName       = trim((string)($payload['op_name'] ?? ''));
     $rawOpTime    = isset($payload['op_time']) ? trim((string)$payload['op_time']) : '';
+    $opTimeUnit   = array_key_exists('op_time_unit', $payload)
+        ? normalizeRoutingTimeUnit($payload['op_time_unit'], false)
+        : normalizeRoutingTimeUnit($existing['op_time_unit'] ?? null, false);
 
     if ($itemNo === '') {
         throw new InvalidArgumentException("Item No is required.");
@@ -943,6 +1067,10 @@ function updateSingleRoutingOperation(PDO $custPdo, int $id, array $payload, arr
         $opTime = round((float)$rawOpTime, 4);
     }
 
+    $opTimeHours = ($opTime !== null && $opTimeUnit !== null)
+        ? convertRoutingOpTimeToHours($opTime, $opTimeUnit)
+        : null;
+
     if (hasDuplicateRoutingOp($custPdo, $companyCode, $divisionCode, $locationCode, $productCode, $itemNo, $opNo, [$id])) {
         throw new InvalidArgumentException("Duplicate routing detected: Item '{$itemNo}' already has OP No {$opNo} in this scope.");
     }
@@ -959,25 +1087,29 @@ function updateSingleRoutingOperation(PDO $custPdo, int $id, array $payload, arr
             op_no         = :op_no,
             op_name       = :op_name,
             op_time       = :op_time,
+            op_time_unit  = :op_time_unit,
+            op_time_hours = :op_time_hours,
             plant_name    = :plant_name,
             modified_at   = CURRENT_TIMESTAMP,
             modified_by   = :uid
         WHERE id = :id
     ");
     $upd->execute([
-        ':comp'       => $companyCode !== '' ? $companyCode : null,
-        ':div'        => $divisionCode !== '' ? $divisionCode : null,
-        ':loc'        => $locationCode !== '' ? $locationCode : null,
-        ':prod'       => $productCode !== '' ? $productCode : null,
-        ':item_no'    => $itemNo,
-        ':item_code'  => $itemCode !== '' ? $itemCode : null,
-        ':item_desc'  => $itemDesc !== '' ? $itemDesc : null,
-        ':op_no'      => $opNo,
-        ':op_name'    => $opName,
-        ':op_time'    => $opTime,
-        ':plant_name' => $plantName !== '' ? $plantName : null,
-        ':uid'        => $userId > 0 ? $userId : null,
-        ':id'         => $id
+        ':comp'          => $companyCode !== '' ? $companyCode : null,
+        ':div'           => $divisionCode !== '' ? $divisionCode : null,
+        ':loc'           => $locationCode !== '' ? $locationCode : null,
+        ':prod'          => $productCode !== '' ? $productCode : null,
+        ':item_no'       => $itemNo,
+        ':item_code'     => $itemCode !== '' ? $itemCode : null,
+        ':item_desc'     => $itemDesc !== '' ? $itemDesc : null,
+        ':op_no'         => $opNo,
+        ':op_name'       => $opName,
+        ':op_time'       => $opTime,
+        ':op_time_unit'  => $opTimeUnit,
+        ':op_time_hours' => $opTimeHours,
+        ':plant_name'    => $plantName !== '' ? $plantName : null,
+        ':uid'           => $userId > 0 ? $userId : null,
+        ':id'            => $id
     ]);
 
     logMasterAudit('UPDATE_ROUTING_OPERATION', 'routing', $id, [
@@ -985,12 +1117,14 @@ function updateSingleRoutingOperation(PDO $custPdo, int $id, array $payload, arr
         'op_no'   => $opNo,
         'op_name' => $opName
     ], $existing, [
-        'id'         => $id,
-        'item_no'    => $itemNo,
-        'op_no'      => $opNo,
-        'op_name'    => $opName,
-        'op_time'    => $opTime,
-        'plant_name' => $plantName
+        'id'            => $id,
+        'item_no'       => $itemNo,
+        'op_no'         => $opNo,
+        'op_name'       => $opName,
+        'op_time'       => $opTime,
+        'op_time_unit'  => $opTimeUnit,
+        'op_time_hours' => $opTimeHours,
+        'plant_name'    => $plantName
     ]);
 
     return [
@@ -1065,10 +1199,13 @@ function deleteRoutingRecord(PDO $custPdo, int $id, string $scope, array $ctx): 
 }
 
 /**
- * Parses and validates an uploaded Excel (.xlsx) or CSV file for Routing Master preview.
+ * Parses and validates an uploaded Excel (.xlsx) or CSV file for Routing Master preview,
+ * requiring an explicit OPTime Unit ('Seconds', 'Minutes', 'Hours') applied uniformly across the file.
  */
-function previewRoutingExcelImport(PDO $custPdo, string $filePath, string $originalFilename, array $ctx): array {
+function previewRoutingExcelImport(PDO $custPdo, string $filePath, string $originalFilename, array $ctx, string $opTimeUnit = ''): array {
     ensureRoutingTableExists($custPdo);
+
+    $unit = normalizeRoutingTimeUnit($opTimeUnit, true);
 
     if (!file_exists($filePath)) {
         throw new InvalidArgumentException("Uploaded file not found.");
@@ -1123,7 +1260,7 @@ function previewRoutingExcelImport(PDO $custPdo, string $filePath, string $origi
                 }
             }
         }
-        if (isset($matches['item_no']) || isset($matches['op_no']) || isset($matches['op_name'])) {
+        if (isset($matches['item_no']) || isset($matches['op_no']) || isset($matches['op_name']) || isset($matches['op_time'])) {
             $headerIdx = $i;
             $colMap = $matches;
             break;
@@ -1131,11 +1268,11 @@ function previewRoutingExcelImport(PDO $custPdo, string $filePath, string $origi
     }
 
     if ($headerIdx === -1) {
-        throw new InvalidArgumentException("Invalid column headers. Required columns: ItemNo, OPNo, OPName (plus optional Location Code, Product Code, ItemCode, ItemDesc, OPTime, Plant Name).");
+        throw new InvalidArgumentException("Invalid column headers. Required columns: ItemNo, OPNo, OPName, OPTime (plus optional Location Code, Product Code, ItemCode, ItemDesc, Plant Name).");
     }
 
     $missingCols = [];
-    foreach (['item_no' => 'ItemNo', 'op_no' => 'OPNo', 'op_name' => 'OPName'] as $reqKey => $label) {
+    foreach (['item_no' => 'ItemNo', 'op_no' => 'OPNo', 'op_name' => 'OPName', 'op_time' => 'OPTime'] as $reqKey => $label) {
         if (!isset($colMap[$reqKey])) {
             $missingCols[] = $label;
         }
@@ -1152,6 +1289,8 @@ function previewRoutingExcelImport(PDO $custPdo, string $filePath, string $origi
     $seenFileKeys = [];
     $validCount = 0;
     $errorCount = 0;
+    $validOriginalSum = 0.0;
+    $validHoursSum = 0.0;
 
     foreach ($dataRows as $offset => $r) {
         $excelRowNum = $headerIdx + 2 + $offset;
@@ -1165,7 +1304,7 @@ function previewRoutingExcelImport(PDO $custPdo, string $filePath, string $origi
         $rawTime  = isset($colMap['op_time']) ? trim((string)($r[$colMap['op_time']] ?? '')) : '';
         $plant    = isset($colMap['plant_name']) ? trim((string)($r[$colMap['plant_name']] ?? '')) : '';
 
-        if ($itemNo === '' && $itemCode === '' && $rawOpNo === '' && $opName === '') {
+        if ($itemNo === '' && $itemCode === '' && $rawOpNo === '' && $opName === '' && $rawTime === '') {
             continue;
         }
 
@@ -1184,12 +1323,16 @@ function previewRoutingExcelImport(PDO $custPdo, string $filePath, string $origi
         }
 
         $opTime = null;
-        if ($rawTime !== '') {
-            if (!is_numeric($rawTime) || (float)$rawTime < 0) {
-                $rowErrors[] = 'OPTime must be a valid non-negative number or blank';
-            } else {
-                $opTime = round((float)$rawTime, 4);
-            }
+        $opTimeHours = null;
+        if ($rawTime === '') {
+            $rowErrors[] = 'OPTime is required and must be a valid non-negative number';
+        } elseif (!is_numeric($rawTime)) {
+            $rowErrors[] = "OPTime '{$rawTime}' must be a valid numeric value";
+        } elseif ((float)$rawTime < 0) {
+            $rowErrors[] = "OPTime cannot be negative ('{$rawTime}')";
+        } else {
+            $opTime = round((float)$rawTime, 4);
+            $opTimeHours = convertRoutingOpTimeToHours($opTime, $unit);
         }
 
         if ($itemNo !== '' && $opNo !== null) {
@@ -1207,6 +1350,10 @@ function previewRoutingExcelImport(PDO $custPdo, string $filePath, string $origi
         $isValid = empty($rowErrors);
         if ($isValid) {
             $validCount++;
+            if ($opTime !== null && $opTimeHours !== null) {
+                $validOriginalSum += $opTime;
+                $validHoursSum += $opTimeHours;
+            }
         } else {
             $errorCount++;
         }
@@ -1220,7 +1367,9 @@ function previewRoutingExcelImport(PDO $custPdo, string $filePath, string $origi
             'item_desc'     => $itemDesc,
             'op_no'         => $opNo ?? $rawOpNo,
             'op_name'       => $opName,
-            'op_time'       => $opTime,
+            'op_time'       => $opTime !== null ? $opTime : $rawTime,
+            'op_time_unit'  => $unit,
+            'op_time_hours' => $opTimeHours,
             'plant_name'    => $plant,
             'valid'         => $isValid,
             'errors'        => $rowErrors
@@ -1228,19 +1377,25 @@ function previewRoutingExcelImport(PDO $custPdo, string $filePath, string $origi
     }
 
     return [
-        'filename'   => $originalFilename,
-        'total_rows' => count($previewRows),
-        'valid_rows' => $validCount,
-        'error_rows' => $errorCount,
-        'rows'       => $previewRows
+        'filename'                  => $originalFilename,
+        'op_time_unit'              => $unit,
+        'total_rows'                => count($previewRows),
+        'valid_rows'                => $validCount,
+        'error_rows'                => $errorCount,
+        'total_op_time'             => round($validOriginalSum, 4),
+        'total_op_time_hours'       => round($validHoursSum, 6),
+        'exact_total_op_time_hours' => $validHoursSum,
+        'rows'                      => $previewRows
     ];
 }
 
 /**
  * Commits user-confirmed routing rows from Excel import preview inside a database transaction.
  */
-function commitRoutingExcelImport(PDO $custPdo, array $rows, array $ctx): array {
+function commitRoutingExcelImport(PDO $custPdo, array $rows, array $ctx, string $opTimeUnit = ''): array {
     ensureRoutingTableExists($custPdo);
+
+    $batchUnit = normalizeRoutingTimeUnit($opTimeUnit, true);
 
     $userId = (int)($ctx['user_id'] ?? 0);
     $customerId = (int)($ctx['customer_id'] ?? 0);
@@ -1275,13 +1430,11 @@ function commitRoutingExcelImport(PDO $custPdo, array $rows, array $ctx): array 
         }
         $opNo = (int)$rawOpNo;
 
-        $opTime = null;
-        if ($rawTime !== '') {
-            if (!is_numeric($rawTime) || (float)$rawTime < 0) {
-                throw new InvalidArgumentException("Row #{$rowNum} has invalid OPTime '{$rawTime}'.");
-            }
-            $opTime = round((float)$rawTime, 4);
+        if ($rawTime === '' || !is_numeric($rawTime) || (float)$rawTime < 0) {
+            throw new InvalidArgumentException("Row #{$rowNum} has missing or invalid OPTime '{$rawTime}'.");
         }
+        $opTime = round((float)$rawTime, 4);
+        $opTimeHours = convertRoutingOpTimeToHours($opTime, $batchUnit);
 
         $dupKey = strtolower(implode('|', [$companyCode, $divisionCode, $locCode, $prodCode, $itemNo, (string)$opNo]));
         if (isset($seenFileKeys[$dupKey])) {
@@ -1302,6 +1455,8 @@ function commitRoutingExcelImport(PDO $custPdo, array $rows, array $ctx): array 
             'op_no'         => $opNo,
             'op_name'       => $opName,
             'op_time'       => $opTime,
+            'op_time_unit'  => $batchUnit,
+            'op_time_hours' => $opTimeHours,
             'plant_name'    => $plant !== '' ? $plant : null
         ];
     }
@@ -1312,12 +1467,12 @@ function commitRoutingExcelImport(PDO $custPdo, array $rows, array $ctx): array 
             INSERT INTO public.routing (
                 company_code, division_code, location_code, product_code,
                 item_no, item_code, item_desc,
-                op_no, op_name, op_time, plant_name,
+                op_no, op_name, op_time, op_time_unit, op_time_hours, plant_name,
                 created_at, created_by, modified_at, modified_by
             ) VALUES (
                 :comp, :div, :loc, :prod,
                 :item_no, :item_code, :item_desc,
-                :op_no, :op_name, :op_time, :plant_name,
+                :op_no, :op_name, :op_time, :op_time_unit, :op_time_hours, :plant_name,
                 CURRENT_TIMESTAMP, :uid, CURRENT_TIMESTAMP, :uid
             ) RETURNING id
         ");
@@ -1325,18 +1480,20 @@ function commitRoutingExcelImport(PDO $custPdo, array $rows, array $ctx): array 
         $insertedIds = [];
         foreach ($validated as $v) {
             $insertStmt->execute([
-                ':comp'       => $companyCode,
-                ':div'        => $divisionCode !== '' ? $divisionCode : null,
-                ':loc'        => $v['location_code'],
-                ':prod'       => $v['product_code'],
-                ':item_no'    => $v['item_no'],
-                ':item_code'  => $v['item_code'],
-                ':item_desc'  => $v['item_desc'],
-                ':op_no'      => $v['op_no'],
-                ':op_name'    => $v['op_name'],
-                ':op_time'    => $v['op_time'],
-                ':plant_name' => $v['plant_name'],
-                ':uid'        => $userId > 0 ? $userId : null
+                ':comp'          => $companyCode,
+                ':div'           => $divisionCode !== '' ? $divisionCode : null,
+                ':loc'           => $v['location_code'],
+                ':prod'          => $v['product_code'],
+                ':item_no'       => $v['item_no'],
+                ':item_code'     => $v['item_code'],
+                ':item_desc'     => $v['item_desc'],
+                ':op_no'         => $v['op_no'],
+                ':op_name'       => $v['op_name'],
+                ':op_time'       => $v['op_time'],
+                ':op_time_unit'  => $v['op_time_unit'],
+                ':op_time_hours' => $v['op_time_hours'],
+                ':plant_name'    => $v['plant_name'],
+                ':uid'           => $userId > 0 ? $userId : null
             ]);
             $insertedIds[] = (int)$insertStmt->fetchColumn();
         }
@@ -1346,12 +1503,14 @@ function commitRoutingExcelImport(PDO $custPdo, array $rows, array $ctx): array 
         logMasterAudit('IMPORT_ROUTING_EXCEL', 'routing', $insertedIds[0] ?? null, [
             'company_code'   => $companyCode,
             'division_code'  => $divisionCode,
+            'op_time_unit'   => $batchUnit,
             'imported_count' => count($insertedIds)
         ]);
 
         return [
             'imported_count' => count($insertedIds),
-            'message'        => "Successfully imported " . count($insertedIds) . " routing operation(s)."
+            'op_time_unit'   => $batchUnit,
+            'message'        => "Successfully imported " . count($insertedIds) . " routing operation(s) in {$batchUnit}."
         ];
     } catch (Throwable $e) {
         if ($custPdo->inTransaction()) {
@@ -1359,6 +1518,166 @@ function commitRoutingExcelImport(PDO $custPdo, array $rows, array $ctx): array 
         }
         throw $e;
     }
+}
+
+/**
+ * Calculates per-piece normalized routing hours (ready for Sales labour-hour consumption)
+ * by summing normalized OPTime hours across ordered operations for an item within tenant/company/plant scope.
+ */
+function calculateItemRoutingHours(PDO $custPdo, array $criteria, array $ctx): array {
+    ensureRoutingTableExists($custPdo);
+
+    $companyCode  = trim((string)($criteria['company_code'] ?? $ctx['company_code'] ?? ''));
+    $divisionCode = trim((string)($criteria['division_code'] ?? $ctx['division_code'] ?? ''));
+    $locationCode = trim((string)($criteria['location_code'] ?? ''));
+    $plantName    = trim((string)($criteria['plant_name'] ?? ''));
+    $productCode  = trim((string)($criteria['product_code'] ?? ''));
+    $itemNo       = trim((string)($criteria['item_no'] ?? ''));
+    $itemCode     = trim((string)($criteria['item_code'] ?? ''));
+
+    if ($itemNo === '' && $itemCode === '' && $productCode === '') {
+        throw new InvalidArgumentException("At least one of Item No, Item Code, or Product Code is required to calculate routing hours.");
+    }
+
+    $where = [];
+    $params = [];
+
+    if ($companyCode !== '') {
+        $where[] = "(company_code IS NULL OR company_code = '' OR LOWER(company_code) = LOWER(:comp))";
+        $params[':comp'] = $companyCode;
+    }
+    if ($divisionCode !== '') {
+        $where[] = "(division_code IS NULL OR division_code = '' OR LOWER(division_code) = LOWER(:div))";
+        $params[':div'] = $divisionCode;
+    }
+    if ($locationCode !== '') {
+        $where[] = "LOWER(COALESCE(location_code, '')) = LOWER(:loc)";
+        $params[':loc'] = $locationCode;
+    }
+    if ($plantName !== '') {
+        $where[] = "LOWER(COALESCE(plant_name, '')) = LOWER(:plant)";
+        $params[':plant'] = $plantName;
+    }
+    if ($productCode !== '') {
+        $where[] = "LOWER(COALESCE(product_code, '')) = LOWER(:prod)";
+        $params[':prod'] = $productCode;
+    }
+    if ($itemNo !== '') {
+        $where[] = "LOWER(COALESCE(item_no, '')) = LOWER(:item_no)";
+        $params[':item_no'] = $itemNo;
+    }
+    if ($itemCode !== '') {
+        $where[] = "LOWER(COALESCE(item_code, '')) = LOWER(:item_code)";
+        $params[':item_code'] = $itemCode;
+    }
+
+    $stmt = $custPdo->prepare("
+        SELECT
+            id, company_code, division_code, location_code, product_code,
+            item_no, item_code, item_desc, op_no, op_name,
+            op_time, op_time_unit, op_time_hours, plant_name
+        FROM public.routing
+        WHERE " . implode(' AND ', $where) . "
+        ORDER BY COALESCE(op_no, 0) ASC, id ASC
+    ");
+    $stmt->execute($params);
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $totalHoursExact = 0.0;
+    $unconvertedCount = 0;
+    $seenOps = [];
+    $opsOut = [];
+    $unitsSeen = [];
+
+    foreach ($rows as $row) {
+        $opNo = $row['op_no'] !== null ? (int)$row['op_no'] : null;
+        $dedupKey = strtolower(implode('|', [
+            (string)($row['item_no'] ?? ''),
+            (string)($row['item_code'] ?? ''),
+            (string)($row['product_code'] ?? ''),
+            (string)($row['plant_name'] ?? ''),
+            (string)($opNo ?? $row['id'])
+        ]));
+        if (isset($seenOps[$dedupKey])) {
+            continue;
+        }
+        $seenOps[$dedupKey] = true;
+
+        $opHours = null;
+        $unit = normalizeRoutingTimeUnit($row['op_time_unit'] ?? null, false);
+        if ($row['op_time_hours'] !== null && $row['op_time_hours'] !== '') {
+            $opHours = (float)$row['op_time_hours'];
+        } elseif ($row['op_time'] !== null && $row['op_time'] !== '' && $unit !== null) {
+            $opHours = convertRoutingOpTimeToHours((float)$row['op_time'], $unit);
+        } elseif ($row['op_time'] !== null && $row['op_time'] !== '') {
+            $unconvertedCount++;
+        }
+
+        if ($unit !== null) {
+            $unitsSeen[$unit] = true;
+        }
+        if ($opHours !== null) {
+            $totalHoursExact += $opHours;
+        }
+
+        $opsOut[] = [
+            'id'                => (int)$row['id'],
+            'op_no'             => $opNo,
+            'op_name'           => $row['op_name'],
+            'op_time'           => $row['op_time'] !== null ? (float)$row['op_time'] : null,
+            'op_time_unit'      => $unit,
+            'op_time_hours'     => $opHours,
+            'display_op_hours'  => $opHours !== null ? round($opHours, 6) : null,
+            'plant_name'        => $row['plant_name']
+        ];
+    }
+
+    return [
+        'item_no'                  => $itemNo !== '' ? $itemNo : ($rows[0]['item_no'] ?? ''),
+        'item_code'                => $itemCode !== '' ? $itemCode : ($rows[0]['item_code'] ?? ''),
+        'product_code'             => $productCode !== '' ? $productCode : ($rows[0]['product_code'] ?? ''),
+        'operation_count'          => count($opsOut),
+        'units_used'               => array_keys($unitsSeen),
+        'unconverted_operations'   => $unconvertedCount,
+        'exact_hours_per_piece'    => $totalHoursExact,
+        'routing_hours_per_piece'  => round($totalHoursExact, 6),
+        'operations'               => $opsOut
+    ];
+}
+
+/**
+ * Calculates total routing hours for a given production/sales quantity.
+ * Modular design accepts an optional operator/manpower factor (defaults to 1.0 basis without
+ * permanently assuming 1 operator or treating machine time as labour time).
+ */
+function calculateRoutingHoursForSalesQuantity(
+    PDO $custPdo,
+    array $criteria,
+    float $quantity,
+    array $ctx,
+    ?float $operatorFactor = null
+): array {
+    if ($quantity < 0) {
+        throw new InvalidArgumentException("Quantity must be greater than or equal to zero.");
+    }
+    if ($operatorFactor !== null && $operatorFactor < 0) {
+        throw new InvalidArgumentException("Operator factor must be greater than or equal to zero.");
+    }
+
+    $base = calculateItemRoutingHours($custPdo, $criteria, $ctx);
+    $factor = $operatorFactor ?? 1.0;
+    $totalExact = $base['exact_hours_per_piece'] * $quantity * $factor;
+
+    return array_merge($base, [
+        'quantity'                   => $quantity,
+        'operator_factor'            => $operatorFactor,
+        'effective_factor'           => $factor,
+        'exact_total_routing_hours'  => $totalExact,
+        'total_routing_hours'        => round($totalExact, 6),
+        'calculation_basis_note'     => $operatorFactor === null
+            ? 'Sum of normalized OPTime hours per piece multiplied by quantity (1.0x sequence basis; pass operator_factor when manpower ratios are confirmed).'
+            : "Sum of normalized OPTime hours per piece × quantity × operator_factor ({$factor})."
+    ]);
 }
 
 /**
