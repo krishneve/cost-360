@@ -7021,10 +7021,21 @@ if (!function_exists('formatMenuRouteUrl')) {
             'master-management/cost-centers' => 'cost-centers.php',
             'master-management/nature-of-expenses' => 'nature-of-expenses.php',
             'master-management/tb-mapping' => 'tb-mapping.php',
+            'master-management/mis-master' => 'mis-master.php',
+            'master-management/schedule-iii-groups' => 'schedule-iii-groups.php',
+            'master-management/costing-basis' => 'costing-basis.php',
+            'master-management/routing' => 'routing-master.php',
+            'master-management/flat-bom' => 'flat-bom.php',
             'pl-groups' => 'pl-groups.php',
             'cost-centers' => 'cost-centers.php',
             'nature-of-expenses' => 'nature-of-expenses.php',
             'tb-mapping' => 'tb-mapping.php',
+            'mis-master' => 'mis-master.php',
+            'schedule-iii-groups' => 'schedule-iii-groups.php',
+            'costing-basis' => 'costing-basis.php',
+            'routing-master' => 'routing-master.php',
+            'routing' => 'routing-master.php',
+            'flat-bom' => 'flat-bom.php',
         ];
 
         if (isset($routeMap[$lower])) {
