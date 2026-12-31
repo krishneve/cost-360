@@ -371,7 +371,7 @@
       const tbody = document.getElementById('flatBomTableBody');
       this.setLoading(true);
       if (tbody && !this.rows.length) {
-        tbody.innerHTML = '<tr><td colspan="14" style="text-align:center; padding: 2.5rem; color: var(--c360-text-muted);">Loading Flat BOM records...</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="19" style="text-align:center; padding: 2.5rem; color: var(--c360-text-muted);">Loading Flat BOM records...</td></tr>';
       }
 
       try {
@@ -394,7 +394,7 @@
         this.updateSortHeaders();
       } catch (err) {
         if (tbody) {
-          tbody.innerHTML = `<tr><td colspan="14" style="text-align:center; padding: 2.5rem; color: #DC2626;">${this.esc(err.message)}</td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="19" style="text-align:center; padding: 2.5rem; color: #DC2626;">${this.esc(err.message)}</td></tr>`;
         }
         this.showToast(err.message, 'error');
       } finally {
@@ -419,7 +419,7 @@
       if (!this.rows.length) {
         tbody.innerHTML = `
           <tr>
-            <td colspan="14" style="text-align: center; padding: 3rem 1rem; color: var(--c360-text-muted);">
+            <td colspan="19" style="text-align: center; padding: 3rem 1rem; color: var(--c360-text-muted);">
               <div style="font-weight: 700; font-size: 0.95rem; color: var(--c360-text-secondary); margin-bottom: 0.35rem;">No Flat BOM records found</div>
               <div style="font-size: 0.82rem;">Adjust your filters or click <strong>Add Flat BOM</strong> / <strong>Import Excel</strong>.</div>
             </td>
@@ -453,6 +453,11 @@
             <td class="num-cell">${this.fmtNum(r.gross_weight)}</td>
             <td class="num-cell">${this.fmtNum(r.net_weight)}</td>
             <td class="num-cell">${this.fmtNum(r.scrap_weight)}</td>
+            <td class="num-cell">${this.fmtNum(r.total_qty ?? 0)}</td>
+            <td class="num-cell">${this.fmtNum(r.opening_stock_qty)}</td>
+            <td class="num-cell">${this.fmtNum(r.closing_stock_qty)}</td>
+            <td class="num-cell">${this.fmtNum(r.other_adjustments)}</td>
+            <td class="num-cell" style="color: var(--c360-navy-deep); font-weight: 700;">${this.fmtNum(r.production_derived ?? 0)}</td>
             <td class="actions-cell"><div class="table-action-group">${actions.join('')}</div></td>
           </tr>`;
       }).join('');
@@ -556,7 +561,16 @@
       document.getElementById('fbGrossWeight').value = '';
       document.getElementById('fbNetWeight').value = '';
       document.getElementById('fbScrapWeight').value = '';
+      [
+        'fbDomesticQty', 'fbJobworkQty', 'fbIutQty', 'fbToolSalesQty',
+        'fbExportQty', 'fbScrapQty', 'fbStockTrfQty',
+        'fbOpeningStockQty', 'fbClosingStockQty', 'fbOtherAdjustments'
+      ].forEach(fid => {
+        const el = document.getElementById(fid);
+        if (el) el.value = '';
+      });
       this.validateWeightsLive();
+      this.recalculateProductionDerived();
       document.getElementById('flatBomFormModal').classList.add('open');
     }
 
@@ -583,7 +597,24 @@
         document.getElementById('fbNetWeight').value = r.net_weight !== null && r.net_weight !== '' ? String(Number(r.net_weight)) : '';
         document.getElementById('fbScrapWeight').value = r.scrap_weight !== null && r.scrap_weight !== '' ? String(Number(r.scrap_weight)) : '';
 
+        const setQtyInput = (elId, val) => {
+          const el = document.getElementById(elId);
+          if (!el) return;
+          el.value = (val !== null && val !== undefined && val !== '') ? String(Number(val)) : '';
+        };
+        setQtyInput('fbDomesticQty', r.domestic_qty);
+        setQtyInput('fbJobworkQty', r.jobwork_qty);
+        setQtyInput('fbIutQty', r.iut_qty);
+        setQtyInput('fbToolSalesQty', r.tool_sales_qty);
+        setQtyInput('fbExportQty', r.export_qty);
+        setQtyInput('fbScrapQty', r.scrap_qty);
+        setQtyInput('fbStockTrfQty', r.stock_trf_qty);
+        setQtyInput('fbOpeningStockQty', r.opening_stock_qty);
+        setQtyInput('fbClosingStockQty', r.closing_stock_qty);
+        setQtyInput('fbOtherAdjustments', r.other_adjustments);
+
         this.validateWeightsLive();
+        this.recalculateProductionDerived();
         document.getElementById('flatBomFormModal').classList.add('open');
       } catch (err) {
         this.showToast(err.message, 'error');
@@ -636,6 +667,75 @@
       return true;
     }
 
+    roundQty(val) {
+      return Math.round((Number(val) + Number.EPSILON) * 10000) / 10000;
+    }
+
+    calculateProductionDerived(totalQty, closingStockQty, openingStockQty, otherAdjustments) {
+      const t = Number(totalQty) || 0;
+      const c = Number(closingStockQty) || 0;
+      const o = Number(openingStockQty) || 0;
+      const a = Number(otherAdjustments) || 0;
+      return this.roundQty(t + c - o - a);
+    }
+
+    recalculateProductionDerived() {
+      const qtyWarn = document.getElementById('fbQtyWarn');
+      const totalEl = document.getElementById('fbTotalQty');
+      const derivedEl = document.getElementById('fbProductionDerived');
+      const msgs = [];
+
+      const parseQtyField = (elId, label, allowNegative = false) => {
+        const raw = document.getElementById(elId)?.value?.trim() ?? '';
+        if (raw === '') return 0;
+        const n = Number(raw);
+        if (isNaN(n) || (!allowNegative && n < 0)) {
+          msgs.push(`${label} must be ${allowNegative ? 'a valid number' : 'greater than or equal to zero'}.`);
+          return 0;
+        }
+        return this.roundQty(n);
+      };
+
+      const totalQty = this.roundQty(
+        parseQtyField('fbDomesticQty', 'Domestic Qty') +
+        parseQtyField('fbJobworkQty', 'Jobwork Qty') +
+        parseQtyField('fbIutQty', 'IUT') +
+        parseQtyField('fbToolSalesQty', 'Tool Sales') +
+        parseQtyField('fbExportQty', 'Export Qty') +
+        parseQtyField('fbScrapQty', 'Scrap Qty') +
+        parseQtyField('fbStockTrfQty', 'Stock Trf Qty')
+      );
+
+      const openingStockQty = parseQtyField('fbOpeningStockQty', 'Opening Stock Qty');
+      const closingStockQty = parseQtyField('fbClosingStockQty', 'Closing Stock Qty');
+      const otherAdjustments = parseQtyField('fbOtherAdjustments', 'Other Adjustments', true);
+
+      const productionDerived = this.calculateProductionDerived(
+        totalQty,
+        closingStockQty,
+        openingStockQty,
+        otherAdjustments
+      );
+
+      if (totalEl) {
+        totalEl.value = Number.isInteger(totalQty) ? totalQty.toLocaleString() : totalQty.toLocaleString(undefined, { maximumFractionDigits: 4 });
+      }
+      if (derivedEl) {
+        derivedEl.value = Number.isInteger(productionDerived) ? productionDerived.toLocaleString() : productionDerived.toLocaleString(undefined, { maximumFractionDigits: 4 });
+      }
+
+      if (qtyWarn) {
+        if (msgs.length) {
+          qtyWarn.textContent = msgs.join(' ');
+          qtyWarn.classList.add('show');
+          return false;
+        }
+        qtyWarn.textContent = '';
+        qtyWarn.classList.remove('show');
+      }
+      return true;
+    }
+
     async saveRecord() {
       const selEl = document.getElementById('fbItemNoSelect');
       const { itemNo, itemCode: parsedCode } = this.parseItemKey(selEl.value);
@@ -649,6 +749,10 @@
       }
       if (!this.validateWeightsLive()) {
         this.showToast(document.getElementById('fbWeightWarn').textContent, 'warning');
+        return;
+      }
+      if (!this.recalculateProductionDerived()) {
+        this.showToast(document.getElementById('fbQtyWarn').textContent, 'warning');
         return;
       }
 
@@ -676,7 +780,17 @@
             rm_rate_per_kg: document.getElementById('fbRmRate').value.trim(),
             gross_weight: document.getElementById('fbGrossWeight').value.trim(),
             net_weight: document.getElementById('fbNetWeight').value.trim(),
-            scrap_weight: document.getElementById('fbScrapWeight').value.trim()
+            scrap_weight: document.getElementById('fbScrapWeight').value.trim(),
+            opening_stock_qty: document.getElementById('fbOpeningStockQty').value.trim(),
+            closing_stock_qty: document.getElementById('fbClosingStockQty').value.trim(),
+            domestic_qty: document.getElementById('fbDomesticQty').value.trim(),
+            jobwork_qty: document.getElementById('fbJobworkQty').value.trim(),
+            iut_qty: document.getElementById('fbIutQty').value.trim(),
+            tool_sales_qty: document.getElementById('fbToolSalesQty').value.trim(),
+            export_qty: document.getElementById('fbExportQty').value.trim(),
+            scrap_qty: document.getElementById('fbScrapQty').value.trim(),
+            stock_trf_qty: document.getElementById('fbStockTrfQty').value.trim(),
+            other_adjustments: document.getElementById('fbOtherAdjustments').value.trim()
           })
         });
 
@@ -739,6 +853,23 @@
               <div class="c360-detail-item"><div class="c360-detail-label">Gross Weight</div><div class="c360-detail-value">${this.fmtNumText(r.gross_weight)}</div></div>
               <div class="c360-detail-item"><div class="c360-detail-label">Net Weight</div><div class="c360-detail-value">${this.fmtNumText(r.net_weight)}</div></div>
               <div class="c360-detail-item"><div class="c360-detail-label">Scrap Weight</div><div class="c360-detail-value">${this.fmtNumText(r.scrap_weight)}</div></div>
+            </div>
+          </div>
+          <div class="c360-form-section">
+            <div class="c360-form-section-title"><span>Quantity Reconciliation &amp; Production (Derived)</span></div>
+            <div class="c360-detail-grid">
+              <div class="c360-detail-item"><div class="c360-detail-label">Domestic Qty</div><div class="c360-detail-value">${this.fmtNumText(r.domestic_qty)}</div></div>
+              <div class="c360-detail-item"><div class="c360-detail-label">Jobwork Qty</div><div class="c360-detail-value">${this.fmtNumText(r.jobwork_qty)}</div></div>
+              <div class="c360-detail-item"><div class="c360-detail-label">IUT</div><div class="c360-detail-value">${this.fmtNumText(r.iut_qty)}</div></div>
+              <div class="c360-detail-item"><div class="c360-detail-label">Tool Sales</div><div class="c360-detail-value">${this.fmtNumText(r.tool_sales_qty)}</div></div>
+              <div class="c360-detail-item"><div class="c360-detail-label">Export Qty</div><div class="c360-detail-value">${this.fmtNumText(r.export_qty)}</div></div>
+              <div class="c360-detail-item"><div class="c360-detail-label">Scrap Qty</div><div class="c360-detail-value">${this.fmtNumText(r.scrap_qty)}</div></div>
+              <div class="c360-detail-item"><div class="c360-detail-label">Stock Trf Qty</div><div class="c360-detail-value">${this.fmtNumText(r.stock_trf_qty)}</div></div>
+              <div class="c360-detail-item"><div class="c360-detail-label">Total Qty</div><div class="c360-detail-value">${this.fmtNumText(r.total_qty ?? 0)}</div></div>
+              <div class="c360-detail-item"><div class="c360-detail-label">Opening Stock Qty</div><div class="c360-detail-value">${this.fmtNumText(r.opening_stock_qty)}</div></div>
+              <div class="c360-detail-item"><div class="c360-detail-label">Closing Stock Qty</div><div class="c360-detail-value">${this.fmtNumText(r.closing_stock_qty)}</div></div>
+              <div class="c360-detail-item"><div class="c360-detail-label">Other Adjustments</div><div class="c360-detail-value">${this.fmtNumText(r.other_adjustments)}</div></div>
+              <div class="c360-detail-item" style="border-color: var(--c360-royal-blue); background: #EFF6FF;"><div class="c360-detail-label" style="color: var(--c360-navy-deep);">Production (Derived)</div><div class="c360-detail-value" style="color: var(--c360-navy-deep);">${this.fmtNumText(r.production_derived ?? 0)}</div></div>
             </div>
           </div>
           <div class="c360-form-section">
@@ -874,9 +1005,11 @@
             <td class="num-cell">${this.fmtNumText(r.gross_weight)}</td>
             <td class="num-cell">${this.fmtNumText(r.net_weight)}</td>
             <td class="num-cell">${this.fmtNumText(r.scrap_weight)}</td>
+            <td class="num-cell">${this.fmtNumText(r.total_qty ?? 0)}</td>
+            <td class="num-cell" style="font-weight:700; color: var(--c360-navy-deep);">${this.fmtNumText(r.production_derived ?? 0)}</td>
             <td>${r.valid ? '<span style="color:#059669; font-weight:700;">Valid</span>' : `<span style="color:#DC2626; font-weight:700;">${this.esc((r.errors || []).join('; '))}</span>`}</td>
           </tr>
-        `).join('') : '<tr><td colspan="13" style="text-align:center; padding:1.5rem;">No data rows found in file.</td></tr>';
+        `).join('') : '<tr><td colspan="15" style="text-align:center; padding:1.5rem;">No data rows found in file.</td></tr>';
 
         const confirmWrap = document.getElementById('fbImportConfirmWrap');
         const confirmLabel = document.getElementById('fbImportConfirmLabel');

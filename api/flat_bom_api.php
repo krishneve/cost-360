@@ -233,7 +233,11 @@ try {
                 'Plant', 'Item No', 'Item Code', 'Item Description',
                 'Product Type', 'Party Name', 'Material Type', 'Job Work',
                 'Automotive / Non Automotive', 'RM Rate per KG',
-                'Gross Weight', 'Net Weight', 'Scrap Weight'
+                'Gross Weight', 'Net Weight', 'Scrap Weight',
+                'Opening Stock Qty', 'Closing Stock Qty',
+                'Domestic Qty', 'Jobwork Qty', 'IUT', 'Tool Sales',
+                'Export Qty', 'Scrap Qty', 'Stock Trf Qty',
+                'Other Adjustments'
             ];
             $tmpXlsx = buildRoutingXlsxFile($headers, [], 'Flat BOM Template');
             if (ob_get_length()) ob_clean();
@@ -259,7 +263,11 @@ try {
                 'Plant', 'Item No', 'Item Code', 'Item Description',
                 'Product Type', 'Party Name', 'Material Type', 'Job Work',
                 'Automotive / Non Automotive', 'RM Rate per KG',
-                'Gross Weight', 'Net Weight', 'Scrap Weight'
+                'Gross Weight', 'Net Weight', 'Scrap Weight',
+                'Opening Stock Qty', 'Closing Stock Qty',
+                'Domestic Qty', 'Jobwork Qty', 'IUT', 'Tool Sales',
+                'Export Qty', 'Scrap Qty', 'Stock Trf Qty',
+                'Total Qty', 'Other Adjustments', 'Production (Derived)'
             ];
             $sheetData = [];
             foreach ($exportRows as $r) {
@@ -276,7 +284,19 @@ try {
                     ($r['rm_rate_per_kg'] !== null && $r['rm_rate_per_kg'] !== '') ? (float)$r['rm_rate_per_kg'] : '',
                     ($r['gross_weight'] !== null && $r['gross_weight'] !== '') ? (float)$r['gross_weight'] : '',
                     ($r['net_weight'] !== null && $r['net_weight'] !== '') ? (float)$r['net_weight'] : '',
-                    ($r['scrap_weight'] !== null && $r['scrap_weight'] !== '') ? (float)$r['scrap_weight'] : ''
+                    ($r['scrap_weight'] !== null && $r['scrap_weight'] !== '') ? (float)$r['scrap_weight'] : '',
+                    ($r['opening_stock_qty'] !== null && $r['opening_stock_qty'] !== '') ? (float)$r['opening_stock_qty'] : '',
+                    ($r['closing_stock_qty'] !== null && $r['closing_stock_qty'] !== '') ? (float)$r['closing_stock_qty'] : '',
+                    ($r['domestic_qty'] !== null && $r['domestic_qty'] !== '') ? (float)$r['domestic_qty'] : '',
+                    ($r['jobwork_qty'] !== null && $r['jobwork_qty'] !== '') ? (float)$r['jobwork_qty'] : '',
+                    ($r['iut_qty'] !== null && $r['iut_qty'] !== '') ? (float)$r['iut_qty'] : '',
+                    ($r['tool_sales_qty'] !== null && $r['tool_sales_qty'] !== '') ? (float)$r['tool_sales_qty'] : '',
+                    ($r['export_qty'] !== null && $r['export_qty'] !== '') ? (float)$r['export_qty'] : '',
+                    ($r['scrap_qty'] !== null && $r['scrap_qty'] !== '') ? (float)$r['scrap_qty'] : '',
+                    ($r['stock_trf_qty'] !== null && $r['stock_trf_qty'] !== '') ? (float)$r['stock_trf_qty'] : '',
+                    ($r['total_qty'] !== null && $r['total_qty'] !== '') ? (float)$r['total_qty'] : 0,
+                    ($r['other_adjustments'] !== null && $r['other_adjustments'] !== '') ? (float)$r['other_adjustments'] : '',
+                    ($r['production_derived'] !== null && $r['production_derived'] !== '') ? (float)$r['production_derived'] : 0
                 ];
             }
 

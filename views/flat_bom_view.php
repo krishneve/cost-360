@@ -646,12 +646,17 @@ $ctxPeriodName   = (string)($activePeriodName ?? '');
             <th class="sortable" data-sort="gross_weight" style="text-align: right;" onclick="flatBomMaster.onSort('gross_weight')">Gross Weight</th>
             <th class="sortable" data-sort="net_weight" style="text-align: right;" onclick="flatBomMaster.onSort('net_weight')">Net Weight</th>
             <th class="sortable" data-sort="scrap_weight" style="text-align: right;" onclick="flatBomMaster.onSort('scrap_weight')">Scrap Weight</th>
+            <th class="sortable" data-sort="total_qty" style="text-align: right;" onclick="flatBomMaster.onSort('total_qty')">Total Qty</th>
+            <th class="sortable" data-sort="opening_stock_qty" style="text-align: right;" onclick="flatBomMaster.onSort('opening_stock_qty')">Opening Stock Qty</th>
+            <th class="sortable" data-sort="closing_stock_qty" style="text-align: right;" onclick="flatBomMaster.onSort('closing_stock_qty')">Closing Stock Qty</th>
+            <th class="sortable" data-sort="other_adjustments" style="text-align: right;" onclick="flatBomMaster.onSort('other_adjustments')">Other Adjustments</th>
+            <th class="sortable" data-sort="production_derived" style="text-align: right; color: var(--c360-navy-deep);" onclick="flatBomMaster.onSort('production_derived')">Production (Derived)</th>
             <th class="no-sort" style="text-align: right;">Actions</th>
           </tr>
         </thead>
         <tbody id="flatBomTableBody">
           <tr>
-            <td colspan="14" style="text-align: center; padding: 2.5rem; color: var(--c360-text-muted);">Loading Flat BOM records...</td>
+            <td colspan="19" style="text-align: center; padding: 2.5rem; color: var(--c360-text-muted);">Loading Flat BOM records...</td>
           </tr>
         </tbody>
       </table>
@@ -790,6 +795,69 @@ $ctxPeriodName   = (string)($activePeriodName ?? '');
           <div id="fbWeightWarn" class="c360-weight-warn"></div>
         </div>
 
+        <!-- Section D: Quantity Reconciliation & Production (Derived) -->
+        <div class="c360-form-section">
+          <div class="c360-form-section-title">
+            <span>Section D: Quantity Reconciliation &amp; Production (Derived)</span>
+            <span style="font-size: 0.7rem; font-weight: 600; color: var(--c360-text-muted); text-transform: none;">
+              Total Qty + Closing Stock Qty &minus; Opening Stock Qty &minus; Other Adjustments
+            </span>
+          </div>
+          <div class="c360-form-grid-4">
+            <div class="c360-field-group">
+              <label class="c360-field-label" for="fbDomesticQty">Domestic Qty</label>
+              <input type="number" min="0" step="any" id="fbDomesticQty" class="c360-input" placeholder="0" oninput="flatBomMaster.recalculateProductionDerived()">
+            </div>
+            <div class="c360-field-group">
+              <label class="c360-field-label" for="fbJobworkQty">Jobwork Qty</label>
+              <input type="number" min="0" step="any" id="fbJobworkQty" class="c360-input" placeholder="0" oninput="flatBomMaster.recalculateProductionDerived()">
+            </div>
+            <div class="c360-field-group">
+              <label class="c360-field-label" for="fbIutQty">IUT</label>
+              <input type="number" min="0" step="any" id="fbIutQty" class="c360-input" placeholder="0" oninput="flatBomMaster.recalculateProductionDerived()">
+            </div>
+            <div class="c360-field-group">
+              <label class="c360-field-label" for="fbToolSalesQty">Tool Sales</label>
+              <input type="number" min="0" step="any" id="fbToolSalesQty" class="c360-input" placeholder="0" oninput="flatBomMaster.recalculateProductionDerived()">
+            </div>
+            <div class="c360-field-group">
+              <label class="c360-field-label" for="fbExportQty">Export Qty</label>
+              <input type="number" min="0" step="any" id="fbExportQty" class="c360-input" placeholder="0" oninput="flatBomMaster.recalculateProductionDerived()">
+            </div>
+            <div class="c360-field-group">
+              <label class="c360-field-label" for="fbScrapQty">Scrap Qty</label>
+              <input type="number" min="0" step="any" id="fbScrapQty" class="c360-input" placeholder="0" oninput="flatBomMaster.recalculateProductionDerived()">
+            </div>
+            <div class="c360-field-group">
+              <label class="c360-field-label" for="fbStockTrfQty">Stock Trf Qty</label>
+              <input type="number" min="0" step="any" id="fbStockTrfQty" class="c360-input" placeholder="0" oninput="flatBomMaster.recalculateProductionDerived()">
+            </div>
+            <div class="c360-field-group">
+              <label class="c360-field-label" for="fbTotalQty">Total Qty (Auto)</label>
+              <input type="text" id="fbTotalQty" class="c360-input" value="0" readonly aria-readonly="true" tabindex="-1" title="Auto-calculated sum of applicable clearance quantities">
+            </div>
+          </div>
+          <div class="c360-form-grid-4" style="margin-top: 0.85rem;">
+            <div class="c360-field-group">
+              <label class="c360-field-label" for="fbOpeningStockQty">Opening Stock Qty</label>
+              <input type="number" min="0" step="any" id="fbOpeningStockQty" class="c360-input" placeholder="0" oninput="flatBomMaster.recalculateProductionDerived()">
+            </div>
+            <div class="c360-field-group">
+              <label class="c360-field-label" for="fbClosingStockQty">Closing Stock Qty</label>
+              <input type="number" min="0" step="any" id="fbClosingStockQty" class="c360-input" placeholder="0" oninput="flatBomMaster.recalculateProductionDerived()">
+            </div>
+            <div class="c360-field-group">
+              <label class="c360-field-label" for="fbOtherAdjustments">Other Adjustments</label>
+              <input type="number" step="any" id="fbOtherAdjustments" class="c360-input" placeholder="0" oninput="flatBomMaster.recalculateProductionDerived()">
+            </div>
+            <div class="c360-field-group">
+              <label class="c360-field-label" for="fbProductionDerived" style="color: var(--c360-navy-deep);">Production (Derived) (Auto)</label>
+              <input type="text" id="fbProductionDerived" class="c360-input" value="0" readonly aria-readonly="true" tabindex="-1" style="font-weight: 800; color: var(--c360-navy-deep); border-color: var(--c360-royal-blue); background: #EFF6FF;" title="Auto-calculated: Total Qty + Closing Stock Qty - Opening Stock Qty - Other Adjustments">
+            </div>
+          </div>
+          <div id="fbQtyWarn" class="c360-weight-warn"></div>
+        </div>
+
       </div>
       <div class="c360-modal-footer">
         <button type="button" class="c360-btn-secondary" onclick="flatBomMaster.closeFormModal()">Cancel</button>
@@ -879,6 +947,8 @@ $ctxPeriodName   = (string)($activePeriodName ?? '');
                 <th>Gross</th>
                 <th>Net</th>
                 <th>Scrap</th>
+                <th>Total Qty</th>
+                <th>Prod. (Derived)</th>
                 <th>Validation</th>
               </tr>
             </thead>

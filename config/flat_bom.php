@@ -42,11 +42,65 @@ function ensureFlatBomTableExists(PDO $custPdo): void {
             gross_weight              NUMERIC(14,4),
             net_weight                NUMERIC(14,4),
             scrap_weight              NUMERIC(14,4),
+            opening_stock_qty         NUMERIC(18,4),
+            closing_stock_qty         NUMERIC(18,4),
+            domestic_qty              NUMERIC(18,4),
+            jobwork_qty               NUMERIC(18,4),
+            iut_qty                   NUMERIC(18,4),
+            tool_sales_qty            NUMERIC(18,4),
+            export_qty                NUMERIC(18,4),
+            scrap_qty                 NUMERIC(18,4),
+            stock_trf_qty             NUMERIC(18,4),
+            total_qty                 NUMERIC(18,4) DEFAULT 0,
+            other_adjustments         NUMERIC(18,4),
+            production_derived        NUMERIC(18,4) DEFAULT 0,
             created_at                TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
             created_by                BIGINT,
             modified_at               TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
             modified_by               BIGINT
         );
+
+        ALTER TABLE public.flat_bom
+            ADD COLUMN IF NOT EXISTS opening_stock_qty NUMERIC(18,4),
+            ADD COLUMN IF NOT EXISTS closing_stock_qty NUMERIC(18,4),
+            ADD COLUMN IF NOT EXISTS domestic_qty NUMERIC(18,4),
+            ADD COLUMN IF NOT EXISTS jobwork_qty NUMERIC(18,4),
+            ADD COLUMN IF NOT EXISTS iut_qty NUMERIC(18,4),
+            ADD COLUMN IF NOT EXISTS tool_sales_qty NUMERIC(18,4),
+            ADD COLUMN IF NOT EXISTS export_qty NUMERIC(18,4),
+            ADD COLUMN IF NOT EXISTS scrap_qty NUMERIC(18,4),
+            ADD COLUMN IF NOT EXISTS stock_trf_qty NUMERIC(18,4),
+            ADD COLUMN IF NOT EXISTS total_qty NUMERIC(18,4) DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS other_adjustments NUMERIC(18,4),
+            ADD COLUMN IF NOT EXISTS production_derived NUMERIC(18,4) DEFAULT 0;
+
+        UPDATE public.flat_bom
+        SET total_qty = ROUND(
+                COALESCE(domestic_qty, 0)
+                + COALESCE(jobwork_qty, 0)
+                + COALESCE(iut_qty, 0)
+                + COALESCE(tool_sales_qty, 0)
+                + COALESCE(export_qty, 0)
+                + COALESCE(scrap_qty, 0)
+                + COALESCE(stock_trf_qty, 0),
+                4
+            ),
+            production_derived = ROUND(
+                (
+                    COALESCE(domestic_qty, 0)
+                    + COALESCE(jobwork_qty, 0)
+                    + COALESCE(iut_qty, 0)
+                    + COALESCE(tool_sales_qty, 0)
+                    + COALESCE(export_qty, 0)
+                    + COALESCE(scrap_qty, 0)
+                    + COALESCE(stock_trf_qty, 0)
+                )
+                + COALESCE(closing_stock_qty, 0)
+                - COALESCE(opening_stock_qty, 0)
+                - COALESCE(other_adjustments, 0),
+                4
+            )
+        WHERE total_qty IS NULL OR production_derived IS NULL;
 
         CREATE INDEX IF NOT EXISTS idx_flat_bom_company_code ON public.flat_bom (company_code);
         CREATE INDEX IF NOT EXISTS idx_flat_bom_plant ON public.flat_bom (plant);
@@ -419,6 +473,83 @@ function validateFlatBomWeightsAndRates(array $data): array {
 }
 
 /**
+ * Returns the quantity components summed into Total Qty (matching Cost Sheet Qty Reco I:O).
+ */
+function getFlatBomTotalQtyComponentMap(): array {
+    return [
+        'domestic_qty'   => 'Domestic Qty',
+        'jobwork_qty'    => 'Jobwork Qty',
+        'iut_qty'        => 'IUT Qty',
+        'tool_sales_qty' => 'Tool Sales Qty',
+        'export_qty'     => 'Export Qty',
+        'scrap_qty'      => 'Scrap Qty',
+        'stock_trf_qty'  => 'Stock Trf Qty',
+    ];
+}
+
+/**
+ * Computes Production (Derived) using the exact Cost Sheet Qty Reco formula:
+ * Production (Derived) = Total Qty + Closing Stock Qty - Opening Stock Qty - Other Adjustments
+ */
+function calculateFlatBomProductionDerived(
+    float $totalQty,
+    float $closingStockQty,
+    float $openingStockQty,
+    float $otherAdjustments
+): float {
+    return round($totalQty + $closingStockQty - $openingStockQty - $otherAdjustments, 4);
+}
+
+/**
+ * Validates quantity inputs (treating NULL / blank inputs as 0 in calculations),
+ * sums applicable clearance components into total_qty, and derives production_derived.
+ * Note: Any client-supplied total_qty or production_derived values are ignored.
+ */
+function validateAndCalculateFlatBomProductionQuantities(array $data): array {
+    $parseOptQty = function ($raw, string $label, bool $allowNegative = false): ?float {
+        if ($raw === null) return null;
+        $str = trim((string)$raw);
+        if ($str === '') return null;
+        if (!is_numeric($str)) {
+            throw new InvalidArgumentException("{$label} must be a valid numeric value.");
+        }
+        $num = round((float)$str, 4);
+        if (!$allowNegative && $num < 0) {
+            throw new InvalidArgumentException("{$label} must be greater than or equal to zero.");
+        }
+        return $num;
+    };
+
+    $openingStockQty  = $parseOptQty($data['opening_stock_qty'] ?? null, 'Opening Stock Qty', false);
+    $closingStockQty  = $parseOptQty($data['closing_stock_qty'] ?? null, 'Closing Stock Qty', false);
+    $otherAdjustments = $parseOptQty($data['other_adjustments'] ?? null, 'Other Adjustments', true);
+
+    $components = [];
+    $totalQty = 0.0;
+    foreach (getFlatBomTotalQtyComponentMap() as $field => $label) {
+        $val = $parseOptQty($data[$field] ?? null, $label, false);
+        $components[$field] = $val;
+        $totalQty += ($val ?? 0.0);
+    }
+    $totalQty = round($totalQty, 4);
+
+    $productionDerived = calculateFlatBomProductionDerived(
+        $totalQty,
+        $closingStockQty ?? 0.0,
+        $openingStockQty ?? 0.0,
+        $otherAdjustments ?? 0.0
+    );
+
+    return array_merge([
+        'opening_stock_qty'  => $openingStockQty,
+        'closing_stock_qty'  => $closingStockQty,
+        'other_adjustments'  => $otherAdjustments,
+        'total_qty'          => $totalQty,
+        'production_derived' => $productionDerived,
+    ], $components);
+}
+
+/**
  * Builds WHERE clause for Flat BOM queries (list, summary, export).
  */
 function buildFlatBomWhereClause(array $filters, array $ctx): array {
@@ -492,6 +623,11 @@ function resolveFlatBomOrderSql(string $sortBy, string $sortDir): string {
         'gross_weight'              => 'COALESCE(gross_weight, 0)',
         'net_weight'                => 'COALESCE(net_weight, 0)',
         'scrap_weight'              => 'COALESCE(scrap_weight, 0)',
+        'opening_stock_qty'         => 'COALESCE(opening_stock_qty, 0)',
+        'closing_stock_qty'         => 'COALESCE(closing_stock_qty, 0)',
+        'total_qty'                 => 'COALESCE(total_qty, 0)',
+        'other_adjustments'         => 'COALESCE(other_adjustments, 0)',
+        'production_derived'        => 'COALESCE(production_derived, 0)',
         'created_at'                => 'created_at',
         'modified_at'               => 'modified_at'
     ];
@@ -538,6 +674,11 @@ function listFlatBomRecords(PDO $custPdo, array $filters, array $ctx): array {
             plant, item_no, item_code, item_desc,
             product_type, party_name, material_type, job_work, automotive_non_automotive,
             rm_rate_per_kg, gross_weight, net_weight, scrap_weight,
+            opening_stock_qty, closing_stock_qty,
+            domestic_qty, jobwork_qty, iut_qty, tool_sales_qty, export_qty, scrap_qty, stock_trf_qty,
+            COALESCE(total_qty, 0) AS total_qty,
+            other_adjustments,
+            COALESCE(production_derived, 0) AS production_derived,
             created_at, created_by, modified_at, modified_by
         FROM public.flat_bom
         {$whereSql}
@@ -579,7 +720,12 @@ function fetchFlatBomRecordsForExport(PDO $custPdo, array $filters, array $ctx):
         SELECT
             plant, item_no, item_code, item_desc,
             product_type, party_name, material_type, job_work, automotive_non_automotive,
-            rm_rate_per_kg, gross_weight, net_weight, scrap_weight
+            rm_rate_per_kg, gross_weight, net_weight, scrap_weight,
+            opening_stock_qty, closing_stock_qty,
+            domestic_qty, jobwork_qty, iut_qty, tool_sales_qty, export_qty, scrap_qty, stock_trf_qty,
+            COALESCE(total_qty, 0) AS total_qty,
+            other_adjustments,
+            COALESCE(production_derived, 0) AS production_derived
         FROM public.flat_bom
         {$whereSql}
         ORDER BY {$orderSql}
@@ -694,6 +840,7 @@ function saveFlatBomRecord(PDO $custPdo, array $payload, array $ctx): array {
     }
 
     $nums = validateFlatBomWeightsAndRates($payload);
+    $qtyNums = validateAndCalculateFlatBomProductionQuantities($payload);
 
     if (hasDuplicateFlatBom($custPdo, $companyCode, $divisionCode, $plant, $itemNo, $id, (string)($itemCode ?? ''))) {
         $plantLabel = $plant !== '' ? $plant : 'Unassigned';
@@ -710,34 +857,52 @@ function saveFlatBomRecord(PDO $custPdo, array $payload, array $ctx): array {
                     plant, item_no, item_code, item_desc,
                     product_type, party_name, material_type, job_work, automotive_non_automotive,
                     rm_rate_per_kg, gross_weight, net_weight, scrap_weight,
+                    opening_stock_qty, closing_stock_qty,
+                    domestic_qty, jobwork_qty, iut_qty, tool_sales_qty, export_qty, scrap_qty, stock_trf_qty,
+                    total_qty, other_adjustments, production_derived,
                     created_at, created_by, modified_at, modified_by
                 ) VALUES (
                     :comp, :div, :loc, :prod,
                     :plant, :item_no, :item_code, :item_desc,
                     :ptype, :party, :mtype, :jwork, :seg,
                     :rm_rate, :gross, :net, :scrap,
+                    :op_stk, :cl_stk,
+                    :dom_qty, :jw_qty, :iut_qty, :tool_qty, :exp_qty, :scr_qty, :trf_qty,
+                    :tot_qty, :oth_adj, :prod_der,
                     CURRENT_TIMESTAMP, :uid, CURRENT_TIMESTAMP, :uid
                 ) RETURNING id
             ");
             $stmt->execute([
-                ':comp'      => $companyCode,
-                ':div'       => $divisionCode !== '' ? $divisionCode : null,
-                ':loc'       => $locationCode,
-                ':prod'      => $productCode,
-                ':plant'     => $plant !== '' ? $plant : null,
-                ':item_no'   => $itemNo,
-                ':item_code' => $itemCode,
-                ':item_desc' => $itemDesc,
-                ':ptype'     => $productType !== '' ? $productType : null,
-                ':party'     => $partyName !== '' ? $partyName : null,
-                ':mtype'     => $matType !== '' ? $matType : null,
-                ':jwork'     => $jobWork !== '' ? $jobWork : null,
-                ':seg'       => $segment !== '' ? $segment : null,
-                ':rm_rate'   => $nums['rm_rate_per_kg'],
-                ':gross'     => $nums['gross_weight'],
-                ':net'       => $nums['net_weight'],
-                ':scrap'     => $nums['scrap_weight'],
-                ':uid'       => $userId > 0 ? $userId : null
+                ':comp'     => $companyCode,
+                ':div'      => $divisionCode !== '' ? $divisionCode : null,
+                ':loc'      => $locationCode,
+                ':prod'     => $productCode,
+                ':plant'    => $plant !== '' ? $plant : null,
+                ':item_no'  => $itemNo,
+                ':item_code'=> $itemCode,
+                ':item_desc'=> $itemDesc,
+                ':ptype'    => $productType !== '' ? $productType : null,
+                ':party'    => $partyName !== '' ? $partyName : null,
+                ':mtype'    => $matType !== '' ? $matType : null,
+                ':jwork'    => $jobWork !== '' ? $jobWork : null,
+                ':seg'      => $segment !== '' ? $segment : null,
+                ':rm_rate'  => $nums['rm_rate_per_kg'],
+                ':gross'    => $nums['gross_weight'],
+                ':net'      => $nums['net_weight'],
+                ':scrap'    => $nums['scrap_weight'],
+                ':op_stk'   => $qtyNums['opening_stock_qty'],
+                ':cl_stk'   => $qtyNums['closing_stock_qty'],
+                ':dom_qty'  => $qtyNums['domestic_qty'],
+                ':jw_qty'   => $qtyNums['jobwork_qty'],
+                ':iut_qty'  => $qtyNums['iut_qty'],
+                ':tool_qty' => $qtyNums['tool_sales_qty'],
+                ':exp_qty'  => $qtyNums['export_qty'],
+                ':scr_qty'  => $qtyNums['scrap_qty'],
+                ':trf_qty'  => $qtyNums['stock_trf_qty'],
+                ':tot_qty'  => $qtyNums['total_qty'],
+                ':oth_adj'  => $qtyNums['other_adjustments'],
+                ':prod_der' => $qtyNums['production_derived'],
+                ':uid'      => $userId > 0 ? $userId : null
             ]);
             $newId = (int)$stmt->fetchColumn();
             $custPdo->commit();
@@ -747,9 +912,14 @@ function saveFlatBomRecord(PDO $custPdo, array $payload, array $ctx): array {
                 'plant'        => $plant,
                 'item_no'      => $itemNo,
                 'item_code'    => $itemCode
-            ], null, array_merge(['id' => $newId, 'plant' => $plant, 'item_no' => $itemNo], $nums));
+            ], null, array_merge(['id' => $newId, 'plant' => $plant, 'item_no' => $itemNo], $nums, $qtyNums));
 
-            return ['id' => $newId, 'message' => "Flat BOM for '{$itemNo}' created successfully."];
+            return [
+                'id'                 => $newId,
+                'total_qty'          => $qtyNums['total_qty'],
+                'production_derived' => $qtyNums['production_derived'],
+                'message'            => "Flat BOM for '{$itemNo}' created successfully."
+            ];
         } else {
             $stmt = $custPdo->prepare("
                 UPDATE public.flat_bom
@@ -768,28 +938,52 @@ function saveFlatBomRecord(PDO $custPdo, array $payload, array $ctx): array {
                     gross_weight              = :gross,
                     net_weight                = :net,
                     scrap_weight              = :scrap,
+                    opening_stock_qty         = :op_stk,
+                    closing_stock_qty         = :cl_stk,
+                    domestic_qty              = :dom_qty,
+                    jobwork_qty               = :jw_qty,
+                    iut_qty                   = :iut_qty,
+                    tool_sales_qty            = :tool_qty,
+                    export_qty                = :exp_qty,
+                    scrap_qty                 = :scr_qty,
+                    stock_trf_qty             = :trf_qty,
+                    total_qty                 = :tot_qty,
+                    other_adjustments         = :oth_adj,
+                    production_derived        = :prod_der,
                     modified_at               = CURRENT_TIMESTAMP,
                     modified_by               = :uid
                 WHERE id = :id
             ");
             $stmt->execute([
-                ':loc'       => $locationCode,
-                ':prod'      => $productCode,
-                ':plant'     => $plant !== '' ? $plant : null,
-                ':item_no'   => $itemNo,
-                ':item_code' => $itemCode,
-                ':item_desc' => $itemDesc,
-                ':ptype'     => $productType !== '' ? $productType : null,
-                ':party'     => $partyName !== '' ? $partyName : null,
-                ':mtype'     => $matType !== '' ? $matType : null,
-                ':jwork'     => $jobWork !== '' ? $jobWork : null,
-                ':seg'       => $segment !== '' ? $segment : null,
-                ':rm_rate'   => $nums['rm_rate_per_kg'],
-                ':gross'     => $nums['gross_weight'],
-                ':net'       => $nums['net_weight'],
-                ':scrap'     => $nums['scrap_weight'],
-                ':uid'       => $userId > 0 ? $userId : null,
-                ':id'        => $id
+                ':loc'      => $locationCode,
+                ':prod'     => $productCode,
+                ':plant'    => $plant !== '' ? $plant : null,
+                ':item_no'  => $itemNo,
+                ':item_code'=> $itemCode,
+                ':item_desc'=> $itemDesc,
+                ':ptype'    => $productType !== '' ? $productType : null,
+                ':party'    => $partyName !== '' ? $partyName : null,
+                ':mtype'    => $matType !== '' ? $matType : null,
+                ':jwork'    => $jobWork !== '' ? $jobWork : null,
+                ':seg'      => $segment !== '' ? $segment : null,
+                ':rm_rate'  => $nums['rm_rate_per_kg'],
+                ':gross'    => $nums['gross_weight'],
+                ':net'      => $nums['net_weight'],
+                ':scrap'    => $nums['scrap_weight'],
+                ':op_stk'   => $qtyNums['opening_stock_qty'],
+                ':cl_stk'   => $qtyNums['closing_stock_qty'],
+                ':dom_qty'  => $qtyNums['domestic_qty'],
+                ':jw_qty'   => $qtyNums['jobwork_qty'],
+                ':iut_qty'  => $qtyNums['iut_qty'],
+                ':tool_qty' => $qtyNums['tool_sales_qty'],
+                ':exp_qty'  => $qtyNums['export_qty'],
+                ':scr_qty'  => $qtyNums['scrap_qty'],
+                ':trf_qty'  => $qtyNums['stock_trf_qty'],
+                ':tot_qty'  => $qtyNums['total_qty'],
+                ':oth_adj'  => $qtyNums['other_adjustments'],
+                ':prod_der' => $qtyNums['production_derived'],
+                ':uid'      => $userId > 0 ? $userId : null,
+                ':id'       => $id
             ]);
             $custPdo->commit();
 
@@ -797,9 +991,14 @@ function saveFlatBomRecord(PDO $custPdo, array $payload, array $ctx): array {
                 'company_code' => $companyCode,
                 'plant'        => $plant,
                 'item_no'      => $itemNo
-            ], $existing, array_merge(['id' => $id, 'plant' => $plant, 'item_no' => $itemNo], $nums));
+            ], $existing, array_merge(['id' => $id, 'plant' => $plant, 'item_no' => $itemNo], $nums, $qtyNums));
 
-            return ['id' => $id, 'message' => "Flat BOM for '{$itemNo}' updated successfully."];
+            return [
+                'id'                 => $id,
+                'total_qty'          => $qtyNums['total_qty'],
+                'production_derived' => $qtyNums['production_derived'],
+                'message'            => "Flat BOM for '{$itemNo}' updated successfully."
+            ];
         }
     } catch (Throwable $e) {
         if ($custPdo->inTransaction()) {
@@ -887,7 +1086,17 @@ function previewFlatBomExcelImport(PDO $custPdo, string $filePath, string $origi
         'rm_rate_per_kg'            => ['rm rate per kg', 'rm_rate_per_kg', 'rm rate/kg'],
         'gross_weight'              => ['gross weight', 'gross_weight'],
         'net_weight'                => ['net weight', 'net_weight'],
-        'scrap_weight'              => ['scrap weight', 'scrap_weight']
+        'scrap_weight'              => ['scrap weight', 'scrap_weight'],
+        'opening_stock_qty'         => ['opening stock qty', 'opening_stock_qty', 'op stock qty', 'op_stock_qty', 'opening stock'],
+        'closing_stock_qty'         => ['closing stock qty', 'closing_stock_qty', 'cl stock qty', 'cl_stock_qty', 'closing stock'],
+        'domestic_qty'              => ['domestic qty', 'domestic_qty', 'domestic'],
+        'jobwork_qty'               => ['jobwork qty', 'jobwork_qty', 'job work qty'],
+        'iut_qty'                   => ['iut', 'iut qty', 'iut_qty'],
+        'tool_sales_qty'            => ['tool sales', 'tool sales qty', 'tool_sales_qty', 'tool_sales'],
+        'export_qty'                => ['export qty', 'export_qty', 'export'],
+        'scrap_qty'                 => ['scrap qty', 'scrap_qty'],
+        'stock_trf_qty'             => ['stock trf qty', 'stock_trf_qty', 'stock transfer qty'],
+        'other_adjustments'         => ['other adjustments', 'other_adjustments', 'other adj', 'other adj obse', 'other adj (obse)', 'other_adj']
     ];
 
     $requiredLabels = [
@@ -965,6 +1174,16 @@ function previewFlatBomExcelImport(PDO $custPdo, string $filePath, string $origi
         $rawGr   = trim((string)($r[$colMap['gross_weight']] ?? ''));
         $rawNet  = trim((string)($r[$colMap['net_weight']] ?? ''));
         $rawScr  = trim((string)($r[$colMap['scrap_weight']] ?? ''));
+        $rawOpStk   = isset($colMap['opening_stock_qty']) ? trim((string)($r[$colMap['opening_stock_qty']] ?? '')) : '';
+        $rawClStk   = isset($colMap['closing_stock_qty']) ? trim((string)($r[$colMap['closing_stock_qty']] ?? '')) : '';
+        $rawDomQty  = isset($colMap['domestic_qty']) ? trim((string)($r[$colMap['domestic_qty']] ?? '')) : '';
+        $rawJwQty   = isset($colMap['jobwork_qty']) ? trim((string)($r[$colMap['jobwork_qty']] ?? '')) : '';
+        $rawIutQty  = isset($colMap['iut_qty']) ? trim((string)($r[$colMap['iut_qty']] ?? '')) : '';
+        $rawToolQty = isset($colMap['tool_sales_qty']) ? trim((string)($r[$colMap['tool_sales_qty']] ?? '')) : '';
+        $rawExpQty  = isset($colMap['export_qty']) ? trim((string)($r[$colMap['export_qty']] ?? '')) : '';
+        $rawScrQty  = isset($colMap['scrap_qty']) ? trim((string)($r[$colMap['scrap_qty']] ?? '')) : '';
+        $rawTrfQty  = isset($colMap['stock_trf_qty']) ? trim((string)($r[$colMap['stock_trf_qty']] ?? '')) : '';
+        $rawOthAdj  = isset($colMap['other_adjustments']) ? trim((string)($r[$colMap['other_adjustments']] ?? '')) : '';
 
         if ($plant === '' && $itemNo === '' && $xlCode === '' && $xlDesc === '' && $ptype === '' && $party === '') {
             continue;
@@ -1046,6 +1265,37 @@ function previewFlatBomExcelImport(PDO $custPdo, string $filePath, string $origi
             $rowErrors[] = $ve->getMessage();
         }
 
+        $qtyNums = [
+            'opening_stock_qty'  => null,
+            'closing_stock_qty'  => null,
+            'domestic_qty'       => null,
+            'jobwork_qty'        => null,
+            'iut_qty'            => null,
+            'tool_sales_qty'     => null,
+            'export_qty'         => null,
+            'scrap_qty'          => null,
+            'stock_trf_qty'      => null,
+            'total_qty'          => 0.0,
+            'other_adjustments'  => null,
+            'production_derived' => 0.0,
+        ];
+        try {
+            $qtyNums = validateAndCalculateFlatBomProductionQuantities([
+                'opening_stock_qty' => $rawOpStk,
+                'closing_stock_qty' => $rawClStk,
+                'domestic_qty'      => $rawDomQty,
+                'jobwork_qty'       => $rawJwQty,
+                'iut_qty'           => $rawIutQty,
+                'tool_sales_qty'    => $rawToolQty,
+                'export_qty'        => $rawExpQty,
+                'scrap_qty'         => $rawScrQty,
+                'stock_trf_qty'     => $rawTrfQty,
+                'other_adjustments' => $rawOthAdj,
+            ]);
+        } catch (InvalidArgumentException $qe) {
+            $rowErrors[] = $qe->getMessage();
+        }
+
         // Only check & record duplicate keys for rows that matched a valid Routing Master mapping
         // so an invalid/mismatched row cannot poison or falsely block valid rows.
         if ($itemNo !== '' && $routingMatched) {
@@ -1080,6 +1330,18 @@ function previewFlatBomExcelImport(PDO $custPdo, string $filePath, string $origi
             'gross_weight'              => $nums['gross_weight'] ?? $rawGr,
             'net_weight'                => $nums['net_weight'] ?? $rawNet,
             'scrap_weight'              => $nums['scrap_weight'] ?? $rawScr,
+            'opening_stock_qty'         => $qtyNums['opening_stock_qty'] ?? $rawOpStk,
+            'closing_stock_qty'         => $qtyNums['closing_stock_qty'] ?? $rawClStk,
+            'domestic_qty'              => $qtyNums['domestic_qty'] ?? $rawDomQty,
+            'jobwork_qty'               => $qtyNums['jobwork_qty'] ?? $rawJwQty,
+            'iut_qty'                   => $qtyNums['iut_qty'] ?? $rawIutQty,
+            'tool_sales_qty'            => $qtyNums['tool_sales_qty'] ?? $rawToolQty,
+            'export_qty'                => $qtyNums['export_qty'] ?? $rawExpQty,
+            'scrap_qty'                 => $qtyNums['scrap_qty'] ?? $rawScrQty,
+            'stock_trf_qty'             => $qtyNums['stock_trf_qty'] ?? $rawTrfQty,
+            'total_qty'                 => $qtyNums['total_qty'],
+            'other_adjustments'         => $qtyNums['other_adjustments'] ?? $rawOthAdj,
+            'production_derived'        => $qtyNums['production_derived'],
             'valid'                     => $isValid,
             'errors'                    => $rowErrors
         ];
@@ -1137,6 +1399,7 @@ function commitFlatBomExcelImport(PDO $custPdo, array $rows, array $ctx): array 
         }
 
         $nums = validateFlatBomWeightsAndRates($r);
+        $qtyNums = validateAndCalculateFlatBomProductionQuantities($r);
         $resolvedCode = $routingItem['item_code'];
         $dupKey = strtolower(implode('|', [$companyCode, $divisionCode, $plant, $routingItem['item_no'], $resolvedCode]));
         if (isset($seenKeys[$dupKey])) {
@@ -1163,7 +1426,19 @@ function commitFlatBomExcelImport(PDO $custPdo, array $rows, array $ctx): array 
             'rm_rate_per_kg'            => $nums['rm_rate_per_kg'],
             'gross_weight'              => $nums['gross_weight'],
             'net_weight'                => $nums['net_weight'],
-            'scrap_weight'              => $nums['scrap_weight']
+            'scrap_weight'              => $nums['scrap_weight'],
+            'opening_stock_qty'         => $qtyNums['opening_stock_qty'],
+            'closing_stock_qty'         => $qtyNums['closing_stock_qty'],
+            'domestic_qty'              => $qtyNums['domestic_qty'],
+            'jobwork_qty'               => $qtyNums['jobwork_qty'],
+            'iut_qty'                   => $qtyNums['iut_qty'],
+            'tool_sales_qty'            => $qtyNums['tool_sales_qty'],
+            'export_qty'                => $qtyNums['export_qty'],
+            'scrap_qty'                 => $qtyNums['scrap_qty'],
+            'stock_trf_qty'             => $qtyNums['stock_trf_qty'],
+            'total_qty'                 => $qtyNums['total_qty'],
+            'other_adjustments'         => $qtyNums['other_adjustments'],
+            'production_derived'        => $qtyNums['production_derived']
         ];
     }
 
@@ -1175,12 +1450,18 @@ function commitFlatBomExcelImport(PDO $custPdo, array $rows, array $ctx): array 
                 plant, item_no, item_code, item_desc,
                 product_type, party_name, material_type, job_work, automotive_non_automotive,
                 rm_rate_per_kg, gross_weight, net_weight, scrap_weight,
+                opening_stock_qty, closing_stock_qty,
+                domestic_qty, jobwork_qty, iut_qty, tool_sales_qty, export_qty, scrap_qty, stock_trf_qty,
+                total_qty, other_adjustments, production_derived,
                 created_at, created_by, modified_at, modified_by
             ) VALUES (
                 :comp, :div, :loc, :prod,
                 :plant, :item_no, :item_code, :item_desc,
                 :ptype, :party, :mtype, :jwork, :seg,
                 :rm_rate, :gross, :net, :scrap,
+                :op_stk, :cl_stk,
+                :dom_qty, :jw_qty, :iut_qty, :tool_qty, :exp_qty, :scr_qty, :trf_qty,
+                :tot_qty, :oth_adj, :prod_der,
                 CURRENT_TIMESTAMP, :uid, CURRENT_TIMESTAMP, :uid
             ) RETURNING id
         ");
@@ -1205,6 +1486,18 @@ function commitFlatBomExcelImport(PDO $custPdo, array $rows, array $ctx): array 
                 ':gross'     => $v['gross_weight'],
                 ':net'       => $v['net_weight'],
                 ':scrap'     => $v['scrap_weight'],
+                ':op_stk'    => $v['opening_stock_qty'],
+                ':cl_stk'    => $v['closing_stock_qty'],
+                ':dom_qty'   => $v['domestic_qty'],
+                ':jw_qty'    => $v['jobwork_qty'],
+                ':iut_qty'   => $v['iut_qty'],
+                ':tool_qty'  => $v['tool_sales_qty'],
+                ':exp_qty'   => $v['export_qty'],
+                ':scr_qty'   => $v['scrap_qty'],
+                ':trf_qty'   => $v['stock_trf_qty'],
+                ':tot_qty'   => $v['total_qty'],
+                ':oth_adj'   => $v['other_adjustments'],
+                ':prod_der'  => $v['production_derived'],
                 ':uid'       => $userId > 0 ? $userId : null
             ]);
             $insertedIds[] = (int)$stmt->fetchColumn();
