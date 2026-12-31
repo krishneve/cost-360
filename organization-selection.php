@@ -14,6 +14,7 @@ $activeCustomer = getActiveCustomer();
 $activeCompany  = getActiveCompany();
 $activeDivision = getActiveDivision();
 $isAdmin = isPlatformAdmin($userId);
+$canViewConsolidatedReports = canAccessConsolidatedReports($userId);
 
 if (!$userId) {
     header('Location: login.php');
@@ -44,7 +45,7 @@ $locations = getUserAccessibleLocations($userId, $companyId, $divisionId);
    - IF exactly ONE Location exists under this scope: Automatically select it and proceed to Period selection.
    - IF ZERO Locations exist under this scope: Advance to Period selection at Division scope.
    ============================================================ */
-if (!$isAdmin && empty($_POST)) {
+if (!$isAdmin && !$canViewConsolidatedReports && empty($_POST)) {
     if (count($locations) === 1) {
         $singleLocation = $locations[0];
         if (setActiveLocation($singleLocation['type'], $singleLocation['id'])) {
@@ -374,6 +375,10 @@ $currentlySelectedId   = $activeLoc['id'] ?? (($currentlySelectedType === 'plant
             background: #FEF3C7;
             color: #D97706;
         }
+        .icon-consolidated {
+            background: #E0E7FF;
+            color: #3730A3;
+        }
 
         .card-info {
             flex: 1;
@@ -407,6 +412,25 @@ $currentlySelectedId   = $activeLoc['id'] ?? (($currentlySelectedType === 'plant
             background: #FEF3C7;
             color: #B45309;
             border: 1px solid #FDE68A;
+        }
+        .type-badge.badge-consolidated {
+            background: #E0E7FF;
+            color: #3730A3;
+            border: 1px solid #C7D2FE;
+        }
+        .location-card.consolidated-card {
+            border-color: #C7D2FE;
+            background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFF 100%);
+        }
+        .location-card.consolidated-card:hover {
+            border-color: #0070BA;
+            box-shadow: 0 6px 18px rgba(0, 112, 186, 0.14);
+        }
+        .consolidated-desc {
+            font-size: 12px;
+            color: #64748B;
+            line-height: 1.45;
+            margin-top: 2px;
         }
 
         .card-meta {
@@ -599,7 +623,7 @@ $currentlySelectedId   = $activeLoc['id'] ?? (($currentlySelectedType === 'plant
                             </svg>
                             Available Locations
                         </h3>
-                        <span class="section-badge"><?php echo count($locations); ?> Location(s)</span>
+                        <span class="section-badge"><?php echo count($locations) + ($canViewConsolidatedReports ? 1 : 0); ?> Option(s)</span>
                     </div>
 
                     <div class="grid-list">
@@ -660,6 +684,37 @@ $currentlySelectedId   = $activeLoc['id'] ?? (($currentlySelectedType === 'plant
                                 </div>
                             </div>
                         <?php endforeach; ?>
+
+                        <?php if ($canViewConsolidatedReports): ?>
+                            <div class="location-card consolidated-card"
+                                 id="consolidatedReportsCard"
+                                 role="button"
+                                 tabindex="0"
+                                 onclick="window.location.href='consolidated-reports.php'"
+                                 onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.location.href='consolidated-reports.php';}">
+                                <div class="card-top">
+                                    <div class="card-icon icon-consolidated">
+                                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                            <line x1="18" y1="20" x2="18" y2="10"></line>
+                                            <line x1="12" y1="20" x2="12" y2="4"></line>
+                                            <line x1="6" y1="20" x2="6" y2="14"></line>
+                                        </svg>
+                                    </div>
+
+                                    <div class="card-info">
+                                        <span class="type-badge badge-consolidated">CONSOLIDATED VIEW</span>
+                                        <div class="card-name" title="Consolidated Reports">Consolidated Reports</div>
+                                        <div class="consolidated-desc">View combined data across all plants and financial periods.</div>
+                                    </div>
+                                </div>
+
+                                <div class="card-footer">
+                                    <button type="button" class="select-btn" onclick="event.stopPropagation(); window.location.href='consolidated-reports.php';">
+                                        View Consolidated Reports
+                                    </button>
+                                </div>
+                            </div>
+                        <?php endif; ?>
                     </div>
                 </div>
 

@@ -22,6 +22,7 @@
   // Canonical 11 Target Datasets
   let targetDatasetOptions = [
     { key: '01_ITEM_PRODUCT_MASTER', table_name: 'items', dataset_type: 'MASTER', name: 'Item / Product Master', display_label: 'Item / Product Master (items)', sheet_name: '01.ITEM MASTER PRODUCT MASTER' },
+    { key: 'RAW_MATERIAL_MASTER', table_name: 'items', dataset_type: 'MASTER', name: 'Raw Material Master', display_label: 'Raw Material Master (items)', sheet_name: '' },
     { key: '02_WORK_CENTER_MASTER', table_name: 'work_centers', dataset_type: 'MASTER', name: 'Work Center Master', display_label: 'Work Center Master (work_centers)', sheet_name: '02.WORK CENTER MASTER' },
     { key: '03_PARTY_MASTER', table_name: 'party_master', dataset_type: 'MASTER', name: 'Party Master', display_label: 'Party Master (party_master)', sheet_name: '03.PARTY MASTER' },
     { key: '04_COST_CENTER_MASTER', table_name: 'cost_center_master', dataset_type: 'MASTER', name: 'Cost Center Master', display_label: 'Cost Center Master (cost_center_master)', sheet_name: '04.COST_CENTER_MASTER' },
@@ -42,7 +43,7 @@
     if (!tableOrKey) return false;
     const clean = String(tableOrKey).toLowerCase().replace(/[^a-z0-9_]/g, '');
     const masterTables = ['items', 'item_master', 'work_centers', 'work_center_master', 'party_master', 'cost_center_master'];
-    const masterKeys = ['01_item_product_master', '02_work_center_master', '03_party_master', '04_cost_center_master'];
+    const masterKeys = ['01_item_product_master', 'raw_material_master', '02_work_center_master', '03_party_master', '04_cost_center_master'];
     return masterTables.includes(clean) || masterKeys.includes(clean);
   }
 

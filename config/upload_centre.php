@@ -304,6 +304,42 @@ function getFinalizedCategoryDefinitions(): array {
 
         ],
 
+        'RAW_MATERIAL_MASTER' => [
+
+            'key'             => 'RAW_MATERIAL_MASTER',
+
+            'dataset_type'    => 'MASTER',
+
+            'name'            => 'Raw Material Master',
+
+            'sheet_name'      => '',
+
+            'group_code'      => 'ITEM_PRODUCT_MASTER',
+
+            'group_name'      => 'Item Master & Product Master',
+
+            'target_table'    => 'items',
+
+            'business_key'    => ['item_code'],
+
+            'required_fields' => ['item_code', 'item_name'],
+
+            'numeric_fields'  => ['net_weight_kg', 'gross_weight_kg', 'std_yield_pct', 'material_rate', 'std_rate'],
+
+            'date_fields'     => [],
+
+            'headers'         => [
+
+                'item_code', 'item_name', 'item_type', 'item_group_code', 'item_group_name',
+
+                'category', 'unit_of_measure', 'grade', 'net_weight_kg', 'gross_weight_kg',
+
+                'std_yield_pct', 'material_rate', 'std_rate', 'status'
+
+            ]
+
+        ],
+
         '02_WORK_CENTER_MASTER' => [
 
             'key'             => '02_WORK_CENTER_MASTER',
@@ -1587,7 +1623,7 @@ function isMasterDataset(string $categoryKeyOrTable): bool {
 
     $clean = strtolower(trim($categoryKeyOrTable));
 
-    $masterKeys = ['01_item_product_master', '02_work_center_master', '03_party_master', '04_cost_center_master'];
+    $masterKeys = ['01_item_product_master', 'raw_material_master', '02_work_center_master', '03_party_master', '04_cost_center_master'];
 
     $masterTables = ['items', 'item_master', 'work_centers', 'party_master', 'cost_center_master', 'cost_centers'];
 
@@ -1625,7 +1661,7 @@ function normalizeCanonicalTableName(string $tableName): string {
 
     $clean = strtolower(trim($tableName));
 
-    if ($clean === 'item_master' || $clean === '01_item_product_master') return 'items';
+    if ($clean === 'item_master' || $clean === '01_item_product_master' || $clean === 'raw_material_master') return 'items';
 
     if ($clean === 'cost_centers' || $clean === '04_cost_center_master') return 'cost_center_master';
 
@@ -1678,6 +1714,22 @@ function getCanonicalTargetDatasets(): array {
             'display_label' => 'Item / Product Master (items)',
 
             'sheet_name'    => '01.ITEM MASTER PRODUCT MASTER'
+
+        ],
+
+        [
+
+            'key'           => 'RAW_MATERIAL_MASTER',
+
+            'table_name'    => 'items',
+
+            'dataset_type'  => 'MASTER',
+
+            'name'          => 'Raw Material Master',
+
+            'display_label' => 'Raw Material Master (items)',
+
+            'sheet_name'    => ''
 
         ],
 
@@ -4651,27 +4703,39 @@ function saveCustomMapping(int $fileId, array $mapping, int $userId, ?array $use
 
 
 
-    // Determine target table
+    // Determine target table (keep saved_mappings key isolated for RAW_MATERIAL_MASTER)
 
     $targetTable = 'items';
 
     if ($subCatId) {
 
-        $tName = dbQuery("
+        $scMeta = dbQuery("
 
-            SELECT te.table_name 
+            SELECT sc.code AS sub_cat_code, te.table_name
 
-            FROM public.sub_categories sc 
+            FROM public.sub_categories sc
 
-            JOIN public.target_entities te ON te.id = sc.target_entity_id 
+            JOIN public.target_entities te ON te.id = sc.target_entity_id
 
             WHERE sc.id = ?
 
-        ", [$subCatId])->fetchColumn();
+        ", [$subCatId])->fetch(PDO::FETCH_ASSOC);
 
-        if ($tName) {
+        if ($scMeta) {
 
-            $targetTable = strtolower(trim($tName));
+            $scCode = strtoupper(trim((string)($scMeta['sub_cat_code'] ?? '')));
+
+            $tName = strtolower(trim((string)($scMeta['table_name'] ?? '')));
+
+            if ($scCode === 'RAW_MATERIAL_MASTER') {
+
+                $targetTable = 'raw_material_master';
+
+            } elseif ($tName !== '') {
+
+                $targetTable = $tName;
+
+            }
 
         }
 
@@ -5250,8 +5314,8 @@ function classifyWorksheet(string $nameOrSheet, array $headers): array {
 
     foreach ($defs as $key => $def) {
 
-        // Never auto-classify worksheets as Sales; Sales uses manual worksheet selection
-        if ($key === '10_SALES') {
+        // Never auto-classify worksheets as Sales or Raw Material Master; both use manual worksheet selection
+        if ($key === '10_SALES' || $key === 'RAW_MATERIAL_MASTER') {
             continue;
         }
 
@@ -5638,6 +5702,8 @@ function getPredefinedTableSchema(string $tableName): ?string {
 
                     item_name        VARCHAR(255),
 
+                    category         VARCHAR(100),
+
                     unit_of_measure  VARCHAR(50),
 
                     std_rate         NUMERIC(15,4) DEFAULT 0,
@@ -5679,6 +5745,10 @@ function getPredefinedTableSchema(string $tableName): ?string {
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_items_code ON public.items(item_code);
+
+                CREATE INDEX IF NOT EXISTS idx_items_type ON public.items(item_type);
+
+                CREATE INDEX IF NOT EXISTS idx_items_status ON public.items(status);
 
             ";
 
@@ -6481,7 +6551,7 @@ function ensureTargetTableExistsInCustomerDb(PDO $custPdo, string $tableName): b
 
                 'item_type VARCHAR(100)', 'item_group_code VARCHAR(100)', 'item_group_name VARCHAR(255)',
 
-                'item_code VARCHAR(100)', 'item_name VARCHAR(255)', 'unit_of_measure VARCHAR(50)',
+                'item_code VARCHAR(100)', 'item_name VARCHAR(255)', 'category VARCHAR(100)', 'unit_of_measure VARCHAR(50)',
 
                 'std_rate NUMERIC(15,4) DEFAULT 0', 'material_rate NUMERIC(15,4) DEFAULT 0',
 
@@ -10111,21 +10181,35 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
 
 
-        // Find category contract definition
+    // Find category contract definition (prefer exact sub_category_code match so RAW_MATERIAL_MASTER stays distinct from 01_ITEM_PRODUCT_MASTER)
 
         $catDef = null;
 
-        foreach ($defs as $d) {
+        $fileSubCatCode = strtoupper(trim((string)($f['sub_category_code'] ?? '')));
 
-            if ($d['target_table'] === $targetTable || $d['sheet_name'] === $sheetName) {
+        if ($fileSubCatCode !== '' && isset($defs[$fileSubCatCode])) {
 
-                $catDef = $d;
+            $catDef = $defs[$fileSubCatCode];
 
-                break;
+        }
+
+        if (!$catDef) {
+
+            foreach ($defs as $d) {
+
+                if ($d['target_table'] === $targetTable || ($d['sheet_name'] !== '' && $d['sheet_name'] === $sheetName)) {
+
+                    $catDef = $d;
+
+                    break;
+
+                }
 
             }
 
         }
+
+        $isRawMaterialMasterImport = ($fileSubCatCode === 'RAW_MATERIAL_MASTER');
 
         if (!$catDef) {
 
@@ -10514,6 +10598,40 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
 
 
 
+                // Strictly enforce canonical Raw Material classification & mandatory fields for RAW_MATERIAL_MASTER imports
+                if ($isRawMaterialMasterImport) {
+                    $mappedData['item_type'] = 'Raw Material';
+                    $rmCodeCheck = trim((string)($mappedData['item_code'] ?? ''));
+                    $rmNameCheck = trim((string)($mappedData['item_name'] ?? ''));
+                    if ($rmCodeCheck === '' || $rmNameCheck === '') {
+                        $totalFailed++;
+                        $missingField = ($rmCodeCheck === '') ? 'item_code' : 'item_name';
+                        $missingMsg = ($rmCodeCheck === '')
+                            ? 'Raw Material import requires a non-empty Material Code (item_code).'
+                            : 'Raw Material import requires a non-empty Material Description (item_name).';
+                        dbQuery("
+                            INSERT INTO public.import_errors(upload_id, upload_file_id, sheet_name, row_number, field, error_type, error_message, severity)
+                            VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                        ", [
+                            $uploadId,
+                            $f['id'],
+                            $sheetName,
+                            $rowNum,
+                            $missingField,
+                            'Validation Error',
+                            $missingMsg,
+                            'Critical'
+                        ]);
+                        continue;
+                    }
+                    $mappedData['item_code'] = $rmCodeCheck;
+                    $mappedData['item_name'] = $rmNameCheck;
+                    if (in_array('status', $dbColNames, true)) {
+                        $rmStatus = trim((string)($mappedData['status'] ?? ''));
+                        $mappedData['status'] = (strcasecmp($rmStatus, 'Inactive') === 0) ? 'Inactive' : 'Active';
+                    }
+                }
+
                 // Compatibility aliases for pre-existing customer schema columns
 
                 if ($targetTable === 'standard_cost') {
@@ -10805,6 +10923,30 @@ function executeDataImport($uploadId, $user, ?array $selectedFileIds = null, ?in
                     $nowTimestamp = date('Y-m-d H:i:s');
 
                     if ($existingRow) {
+
+                        // Guard: Raw Material Master imports MUST NOT overwrite or reclassify Finished Goods or unrelated item types
+                        if ($isRawMaterialMasterImport) {
+                            $existingType = trim((string)($existingRow['item_type'] ?? ''));
+                            if (strcasecmp($existingType, 'Raw Material') !== 0) {
+                                $targetPdo->exec("ROLLBACK TO SAVEPOINT {$spName}");
+                                $totalFailed++;
+                                $shownType = ($existingType === '') ? '(unspecified/NULL)' : $existingType;
+                                dbQuery("
+                                    INSERT INTO public.import_errors(upload_id, upload_file_id, sheet_name, row_number, field, error_type, error_message, severity)
+                                    VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                                ", [
+                                    $uploadId,
+                                    $f['id'],
+                                    $sheetName,
+                                    $rowNum,
+                                    'item_code',
+                                    'Classification Conflict',
+                                    "Cannot overwrite existing item '{$mappedData['item_code']}' because its item_type is '{$shownType}' (expected 'Raw Material').",
+                                    'Critical'
+                                ]);
+                                continue;
+                            }
+                        }
 
                         // Compare incoming business fields vs existing row to determine if anything changed
 

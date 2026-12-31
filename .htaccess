@@ -18,6 +18,9 @@ RewriteRule ^data/masters/?$ master-groups.php [L,QSA]
 RewriteRule ^master-management/routing/?$ routing-master.php [L,QSA]
 RewriteRule ^master-management/flat-bom/?$ flat-bom.php [L,QSA]
 
+# Costing route rewrites
+RewriteRule ^costing/standard-cost-data/?$ standard-cost-data.php [L,QSA]
+
 # Short aliases
 RewriteRule ^dashboard/?$ dashboard.php [L,QSA]
 RewriteRule ^users/?$ admin/users/index.php [L,QSA]

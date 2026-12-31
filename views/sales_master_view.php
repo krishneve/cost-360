@@ -30,32 +30,32 @@ $customerContextLabel = $hasSelectedCustomer
     ? ($activeCustomerName ?: ('Customer #' . (int)$activeCustomerId))
     : 'No customer selected';
 
-// Exact 24 business columns in required display order mapped to Phase 1 DB column names
+// Exact 24 business columns in approved display order mapped to existing DB column names
 $salesColumns = [
-    ['key' => 'inv_no',         'label' => 'INV_NO',         'align' => 'left',   'type' => 'code',     'width' => 140],
-    ['key' => 'inv_dt',         'label' => 'INV_DT',         'align' => 'left',   'type' => 'date',     'width' => 115],
-    ['key' => 'customer',       'label' => 'CUSTOMER',       'align' => 'left',   'type' => 'wide',     'width' => 220],
-    ['key' => 'gst_no',         'label' => 'GST_NO',         'align' => 'left',   'type' => 'code',     'width' => 160],
-    ['key' => 'staten',         'label' => 'STATEN',         'align' => 'left',   'type' => 'text',     'width' => 130],
-    ['key' => 'iname',          'label' => 'INAME',          'align' => 'left',   'type' => 'wide',     'width' => 240],
-    ['key' => 'hscode',         'label' => 'HSCODE',         'align' => 'left',   'type' => 'code',     'width' => 110],
-    ['key' => 'iqtyout',        'label' => 'IQTYOUT',        'align' => 'right',  'type' => 'qty',      'width' => 115],
-    ['key' => 'unit',           'label' => 'UNIT',           'align' => 'center', 'type' => 'text',     'width' => 80],
-    ['key' => 'irate',          'label' => 'IRATE',          'align' => 'right',  'type' => 'rate',     'width' => 120],
-    ['key' => 'disc',           'label' => 'DISC',           'align' => 'right',  'type' => 'rate',     'width' => 110],
-    ['key' => 'invoice_amt',    'label' => 'Invoice Amt',    'align' => 'right',  'type' => 'amount',   'width' => 135],
-    ['key' => 'iamount',        'label' => 'IAMOUNT',        'align' => 'right',  'type' => 'amount',   'width' => 130],
-    ['key' => 'tool_cost',      'label' => 'TOOL_COST',      'align' => 'right',  'type' => 'amount',   'width' => 125],
-    ['key' => 'cgst_rt',        'label' => 'CGST_RT',        'align' => 'right',  'type' => 'percent',  'width' => 100],
-    ['key' => 'cgst_amt',       'label' => 'CGST_AMT',       'align' => 'right',  'type' => 'amount',   'width' => 125],
-    ['key' => 'sgst_rate',      'label' => 'SGST_RATE',      'align' => 'right',  'type' => 'percent',  'width' => 105],
-    ['key' => 'sgst_amt',       'label' => 'SGST_AMT',       'align' => 'right',  'type' => 'amount',   'width' => 125],
-    ['key' => 'igst_rt',        'label' => 'IGST_RT',        'align' => 'right',  'type' => 'percent',  'width' => 100],
-    ['key' => 'igst_amt',       'label' => 'IGST_AMT',       'align' => 'right',  'type' => 'amount',   'width' => 125],
-    ['key' => 'transport_cost', 'label' => 'Transport Cost', 'align' => 'right',  'type' => 'amount',   'width' => 135],
-    ['key' => 'sales_type',     'label' => 'sales TYPE',     'align' => 'left',   'type' => 'badge',    'width' => 125],
-    ['key' => 'cpartno',        'label' => 'CPARTNO',        'align' => 'left',   'type' => 'code',     'width' => 145],
-    ['key' => 'fg_code',        'label' => 'fg code',        'align' => 'left',   'type' => 'code',     'width' => 140],
+    ['key' => 'fg_code',        'label' => 'FG Code',              'align' => 'left',   'type' => 'code',     'width' => 140],
+    ['key' => 'inv_no',         'label' => 'Invoice Number',       'align' => 'left',   'type' => 'code',     'width' => 145],
+    ['key' => 'inv_dt',         'label' => 'Invoice Date',         'align' => 'left',   'type' => 'date',     'width' => 120],
+    ['key' => 'customer',       'label' => 'Customer',             'align' => 'left',   'type' => 'wide',     'width' => 220],
+    ['key' => 'gst_no',         'label' => 'GST Number',           'align' => 'left',   'type' => 'code',     'width' => 160],
+    ['key' => 'staten',         'label' => 'State Name',           'align' => 'left',   'type' => 'text',     'width' => 130],
+    ['key' => 'iname',          'label' => 'Item Name',            'align' => 'left',   'type' => 'wide',     'width' => 240],
+    ['key' => 'hscode',         'label' => 'HSN Code',             'align' => 'left',   'type' => 'code',     'width' => 115],
+    ['key' => 'iqtyout',        'label' => 'Quantity',             'align' => 'right',  'type' => 'qty',      'width' => 115],
+    ['key' => 'unit',           'label' => 'Unit of Measurement',  'align' => 'center', 'type' => 'text',     'width' => 165],
+    ['key' => 'irate',          'label' => 'Per Unit Rate',        'align' => 'right',  'type' => 'rate',     'width' => 130],
+    ['key' => 'disc',           'label' => 'Discount',             'align' => 'right',  'type' => 'rate',     'width' => 110],
+    ['key' => 'invoice_amt',    'label' => 'Invoice Amount',       'align' => 'right',  'type' => 'amount',   'width' => 140],
+    ['key' => 'iamount',        'label' => 'Total Amount',         'align' => 'right',  'type' => 'amount',   'width' => 130],
+    ['key' => 'tool_cost',      'label' => 'Tool Amortisation',    'align' => 'right',  'type' => 'amount',   'width' => 150],
+    ['key' => 'cgst_rt',        'label' => 'CGST Rate',            'align' => 'right',  'type' => 'percent',  'width' => 110],
+    ['key' => 'cgst_amt',       'label' => 'CGST Amount',          'align' => 'right',  'type' => 'amount',   'width' => 125],
+    ['key' => 'sgst_rate',      'label' => 'SGST Rate',            'align' => 'right',  'type' => 'percent',  'width' => 110],
+    ['key' => 'sgst_amt',       'label' => 'SGST Amount',          'align' => 'right',  'type' => 'amount',   'width' => 125],
+    ['key' => 'igst_rt',        'label' => 'IGST Rate',            'align' => 'right',  'type' => 'percent',  'width' => 110],
+    ['key' => 'igst_amt',       'label' => 'IGST Amount',          'align' => 'right',  'type' => 'amount',   'width' => 125],
+    ['key' => 'transport_cost', 'label' => 'Transport Cost',       'align' => 'right',  'type' => 'amount',   'width' => 135],
+    ['key' => 'sales_type',     'label' => 'Sales Type',           'align' => 'left',   'type' => 'badge',    'width' => 125],
+    ['key' => 'cpartno',        'label' => 'Customer Part Number', 'align' => 'left',   'type' => 'code',     'width' => 180],
 ];
 
 $salesClientConfig = [
@@ -302,7 +302,7 @@ $salesClientConfig = [
         <label for="smGlobalSearch">Global Search</label>
         <div class="c360-sm-search-wrap">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-          <input type="text" id="smGlobalSearch" name="search" class="c360-sm-input" placeholder="Invoice, customer, item, part no...">
+          <input type="text" id="smGlobalSearch" name="search" class="c360-sm-input" placeholder="FG code, invoice, customer, item, part no...">
         </div>
       </div>
 
@@ -312,8 +312,8 @@ $salesClientConfig = [
       </div>
 
       <div class="c360-sm-field">
-        <label for="smFilterCustomer">Customer Name</label>
-        <input type="text" id="smFilterCustomer" name="customer" class="c360-sm-input" placeholder="Customer name">
+        <label for="smFilterCustomer">Customer</label>
+        <input type="text" id="smFilterCustomer" name="customer" class="c360-sm-input" placeholder="Customer">
       </div>
 
       <div class="c360-sm-field">

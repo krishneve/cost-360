@@ -556,6 +556,65 @@ if (!function_exists('ensureCustomerProductMasterTableExists')) {
     }
 }
 
+if (!function_exists('ensureCustomerItemsTableExists')) {
+    /**
+     * Idempotently ensures the `public.items` table, `category` column,
+     * and lookup indexes exist inside a customer-specific database (never the
+     * central platform database), and applies least-privilege grants.
+     *
+     * Executes `database/migrations/020_customer_raw_material_master_schema.sql`.
+     *
+     * @param PDO $custPdo Customer database PDO instance
+     * @return void
+     */
+    function ensureCustomerItemsTableExists(PDO $custPdo): void {
+        $cfg = resolveDbEnvConfig();
+        $centralDb = strtolower(trim((string)($cfg['dbname'] ?? '')));
+        $currentDb = strtolower(trim((string)$custPdo->query("SELECT current_database()")->fetchColumn()));
+
+        if (
+            $currentDb === '' ||
+            ($centralDb !== '' && $currentDb === $centralDb) ||
+            in_array($currentDb, ['postgres', 'template0', 'template1', 'cost360-local', 'cost360-neon-local'], true)
+        ) {
+            throw new RuntimeException("Refusing to provision customer table 'items' in central/system database '{$currentDb}'.");
+        }
+
+        $migrationFile = __DIR__ . '/../database/migrations/020_customer_raw_material_master_schema.sql';
+        if (!is_file($migrationFile)) {
+            throw new RuntimeException("Missing migration file: {$migrationFile}");
+        }
+
+        $sql = file_get_contents($migrationFile);
+        if ($sql === false || trim($sql) === '') {
+            throw new RuntimeException("Unable to read migration file: {$migrationFile}");
+        }
+
+        $custPdo->exec($sql);
+
+        if (function_exists('ensureCustomerObjectPrivileges')) {
+            $rolesToGrant = array_unique(array_filter([
+                trim((string)($cfg['user'] ?? '')),
+                'cost360_dev',
+            ]));
+            foreach ($rolesToGrant as $role) {
+                if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $role)) {
+                    continue;
+                }
+                try {
+                    $chkRole = $custPdo->prepare("SELECT 1 FROM pg_roles WHERE rolname = :r LIMIT 1");
+                    $chkRole->execute([':r' => $role]);
+                    if ($chkRole->fetchColumn()) {
+                        ensureCustomerObjectPrivileges($custPdo, 'items', $role);
+                    }
+                } catch (Throwable $re) {
+                    error_log("Customer items privilege check note ({$currentDb}, {$role}): " . $re->getMessage());
+                }
+            }
+        }
+    }
+}
+
 if (!function_exists('provisionCustomerDatabase')) {
     /**
      * Provisions a dedicated Customer Database for a given customer_id.
@@ -608,6 +667,8 @@ if (!function_exists('provisionCustomerDatabase')) {
                 $provisionedTables[] = 'sales';
                 ensureCustomerProductMasterTableExists($newCustPdo);
                 $provisionedTables[] = 'product_master';
+                ensureCustomerItemsTableExists($custPdo);
+                $provisionedTables[] = 'items';
             } catch (Throwable $permEx) {
                 error_log("Customer DB Init Warning ({$dbName}): " . $permEx->getMessage());
             }

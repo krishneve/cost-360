@@ -10,6 +10,18 @@
   const cfg = window.C360_SALES_CONFIG || {};
   const columns = Array.isArray(cfg.columns) ? cfg.columns : [];
 
+  // Centralized display-label lookup derived from the approved column config
+  const COLUMN_LABELS = Object.freeze(
+    columns.reduce((acc, col) => {
+      acc[col.key] = col.label;
+      return acc;
+    }, {})
+  );
+
+  function getColumnLabel(key) {
+    return COLUMN_LABELS[key] || key;
+  }
+
   const state = {
     rows: [],
     summary: null,
@@ -476,42 +488,17 @@
         : invNoLabel;
     }
 
-    const sections = [
-      renderDetailSection('Invoice Information', [
-        { label: 'Invoice Number', value: record.inv_no },
-        { label: 'Invoice Date', value: isNullishOrEmpty(record.inv_dt) ? '' : formatDate(record.inv_dt) },
-        { label: 'Customer', value: record.customer, full: true },
-        { label: 'GST Number', value: record.gst_no },
-        { label: 'State', value: record.staten },
-        { label: 'Sales Type', value: record.sales_type },
-      ]),
-      renderDetailSection('Product Information', [
-        { label: 'Item Name', value: record.iname, full: true },
-        { label: 'HSN Code', value: record.hscode },
-        { label: 'Quantity', value: isNullishOrEmpty(record.iqtyout) ? '' : formatNumber(record.iqtyout, 2, 6) },
-        { label: 'Unit', value: record.unit },
-        { label: 'Customer Part Number', value: record.cpartno },
-        { label: 'Finished Goods Code', value: record.fg_code },
-      ]),
-      renderDetailSection('Pricing Information', [
-        { label: 'Item Rate', value: isNullishOrEmpty(record.irate) ? '' : formatNumber(record.irate, 2, 6) },
-        { label: 'Discount', value: isNullishOrEmpty(record.disc) ? '' : formatNumber(record.disc, 2, 6) },
-        { label: 'Invoice Amount', value: isNullishOrEmpty(record.invoice_amt) ? '' : formatNumber(record.invoice_amt, 2, 6) },
-        { label: 'Item Amount', value: isNullishOrEmpty(record.iamount) ? '' : formatNumber(record.iamount, 2, 6) },
-        { label: 'Tool Cost', value: isNullishOrEmpty(record.tool_cost) ? '' : formatNumber(record.tool_cost, 2, 6) },
-        { label: 'Transport Cost', value: isNullishOrEmpty(record.transport_cost) ? '' : formatNumber(record.transport_cost, 2, 6) },
-      ]),
-      renderDetailSection('Tax Information', [
-        { label: 'CGST Rate', value: isNullishOrEmpty(record.cgst_rt) ? '' : `${formatNumber(record.cgst_rt, 2, 6)}%` },
-        { label: 'CGST Amount', value: isNullishOrEmpty(record.cgst_amt) ? '' : formatNumber(record.cgst_amt, 2, 6) },
-        { label: 'SGST Rate', value: isNullishOrEmpty(record.sgst_rate) ? '' : `${formatNumber(record.sgst_rate, 2, 6)}%` },
-        { label: 'SGST Amount', value: isNullishOrEmpty(record.sgst_amt) ? '' : formatNumber(record.sgst_amt, 2, 6) },
-        { label: 'IGST Rate', value: isNullishOrEmpty(record.igst_rt) ? '' : `${formatNumber(record.igst_rt, 2, 6)}%` },
-        { label: 'IGST Amount', value: isNullishOrEmpty(record.igst_amt) ? '' : formatNumber(record.igst_amt, 2, 6) },
-      ]),
-    ];
+    const detailItems = columns.map((col) => {
+      const raw = record[col.key];
+      const formatted = isNullishOrEmpty(raw) ? '' : formatCellValue(col, raw);
+      return {
+        label: getColumnLabel(col.key),
+        value: formatted,
+        full: col.key === 'customer' || col.key === 'iname',
+      };
+    });
 
-    el.detailBody.innerHTML = sections.join('');
+    el.detailBody.innerHTML = renderDetailSection('Sales Record Details', detailItems);
     el.detailBackdrop.classList.add('open');
     el.detailBackdrop.setAttribute('aria-hidden', 'false');
   }

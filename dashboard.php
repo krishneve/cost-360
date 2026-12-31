@@ -73,10 +73,16 @@ if ($currentPage === 'users') {
     $activeMenuName = 'Sales Master';
 } elseif ($currentPage === 'product-master') {
     $activeMenuName = 'Product Master';
+} elseif ($currentPage === 'raw-material-master') {
+    $activeMenuName = 'Raw Material Master';
 } elseif ($currentPage === 'routing') {
     $activeMenuName = 'Routing Master';
 } elseif ($currentPage === 'flat-bom') {
     $activeMenuName = 'Flat BOM Master';
+} elseif ($currentPage === 'consolidated-reports') {
+    $activeMenuName = 'Consolidated Reports';
+} elseif ($currentPage === 'standard-cost-data') {
+    $activeMenuName = 'Standard Cost Data';
 }
 
 /*
@@ -84,6 +90,8 @@ if ($currentPage === 'users') {
  * All modules operate within this selected context.
  */
 $orgContext = getActiveOrganizationContext();
+$isConsolidatedMode = isConsolidatedContext();
+$consolidatedScope = getConsolidatedScope();
 $activeCompany = getActiveCompany();
 $activeCompanyId = $orgContext['company_id'] ?? null;
 $activeCompanyCode = $orgContext['company_code'] ?? '';
@@ -181,12 +189,27 @@ $appRootDir = realpath(__DIR__);
 $currentScriptDir = realpath(dirname($_SERVER['SCRIPT_FILENAME'] ?? __FILE__));
 $relative = str_replace('\\', '/', substr($currentScriptDir, strlen($appRootDir)));
 $relative = trim($relative, '/');
-if ($relative === '') {
-    $baseUrlPrefix = '';
-} else {
-    $depth = count(explode('/', $relative));
-    $baseUrlPrefix = str_repeat('../', $depth);
+$depthFromScript = ($relative === '') ? 0 : count(explode('/', $relative));
+
+// Also account for Apache mod_rewrite URLs (e.g. /cost-360/master-management/routing/)
+// where SCRIPT_FILENAME points to the root PHP file while REQUEST_URI is nested.
+$rawReqPath = (string)(parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH) ?: '');
+$reqPath = trim($rawReqPath, '/');
+$docRoot = realpath($_SERVER['DOCUMENT_ROOT'] ?? '');
+$appUrlPath = '';
+if ($docRoot && strpos(strtolower($appRootDir), strtolower($docRoot)) === 0) {
+    $appUrlPath = trim(str_replace('\\', '/', substr($appRootDir, strlen($docRoot))), '/');
 }
+if ($appUrlPath !== '' && stripos($reqPath, $appUrlPath) === 0) {
+    $reqPath = trim(substr($reqPath, strlen($appUrlPath)), '/');
+}
+$reqDir = (substr($rawReqPath, -1) === '/')
+    ? $reqPath
+    : trim(str_replace('\\', '/', dirname($reqPath)), './');
+$depthFromUri = ($reqDir === '') ? 0 : count(explode('/', $reqDir));
+
+$depth = max($depthFromScript, $depthFromUri);
+$baseUrlPrefix = ($depth === 0) ? '' : str_repeat('../', $depth);
 
 if (!function_exists('formatMenuRouteUrl')) {
     function formatMenuRouteUrl($route, $prefix = '') {
@@ -265,16 +288,19 @@ if (!function_exists('formatMenuRouteUrl')) {
             'master-management/tb-mapping'           => 'tb-mapping.php',
             'master-management/routing'              => 'routing-master.php',
             'master-management/flat-bom'             => 'flat-bom.php',
+            'costing/standard-cost-data'             => 'standard-cost-data.php',
             'master-management/mis-master'           => 'mis-master.php',
             'master-management/schedule-iii-groups'  => 'schedule-iii-groups.php',
             'master-management/costing-basis'        => 'costing-basis.php',
             'master-management/sales-master'         => 'sales-master.php',
             'master-management/product-master'       => 'product-master.php',
+            'master-management/raw-material-master'  => 'raw-material-master.php',
             'mis-master'                             => 'mis-master.php',
             'schedule-iii-groups'                    => 'schedule-iii-groups.php',
             'costing-basis'                          => 'costing-basis.php',
             'sales-master'                           => 'sales-master.php',
             'product-master'                         => 'product-master.php',
+            'raw-material-master'                    => 'raw-material-master.php',
             'pl-groups'                              => 'pl-groups.php',
             'cost-centers'                           => 'cost-centers.php',
             'nature-of-expenses'                     => 'nature-of-expenses.php',
@@ -282,6 +308,7 @@ if (!function_exists('formatMenuRouteUrl')) {
             'routing-master'                         => 'routing-master.php',
             'routing'                                => 'routing-master.php',
             'flat-bom'                               => 'flat-bom.php',
+            'standard-cost-data'                     => 'standard-cost-data.php',
         ];
 
         if (isset($routeMap[$lower])) {
@@ -1432,9 +1459,15 @@ if (!function_exists('formatMenuRouteUrl')) {
                           $isActive = true;
                       } elseif ($currentPage === 'product-master' && ($menuCode === 'PRODUCT_MASTER' || strpos($nodeRoute, 'product-master') !== false)) {
                           $isActive = true;
+                      } elseif ($currentPage === 'raw-material-master' && ($menuCode === 'RAW_MATERIAL_MASTER' || strpos($nodeRoute, 'raw-material-master') !== false)) {
+                          $isActive = true;
                       } elseif ($currentPage === 'routing' && ($menuCode === 'ROUTING_MASTER' || strpos($nodeRoute, 'routing') !== false)) {
                           $isActive = true;
                       } elseif ($currentPage === 'flat-bom' && ($menuCode === 'FLAT_BOM_MASTER' || strpos($nodeRoute, 'flat-bom') !== false)) {
+                          $isActive = true;
+                      } elseif ($currentPage === 'consolidated-reports' && ($menuCode === 'CONSOLIDATED_REPORTS' || strpos($nodeRoute, 'consolidated-reports') !== false)) {
+                          $isActive = true;
+                      } elseif ($currentPage === 'standard-cost-data' && ($menuCode === 'STANDARD_COST_DATA' || strpos($nodeRoute, 'standard-cost-data') !== false)) {
                           $isActive = true;
                       }
                   }
@@ -1599,22 +1632,27 @@ if (!function_exists('formatMenuRouteUrl')) {
           <div class="context-trigger-summary">
             <span class="context-trigger-scope">
               <?php
-                $hasHeaderCustomer = (!empty($activeCustomerId) && $activeCustomerId !== 'ALL' && is_numeric($activeCustomerId));
-                if ($hasHeaderCustomer && !empty($activeCustomerName) && $activeCustomerName !== 'All Customers') {
-                    if (!empty($activeCompanyName) && $activeCompanyId !== 'ALL' && $activeCompanyName !== 'All Companies') {
-                        echo htmlspecialchars($activeCustomerName . ' · ' . $activeCompanyName);
-                    } else {
-                        echo htmlspecialchars($activeCustomerName);
-                    }
-                } elseif ($activeCompanyId === 'ALL' && isPlatformAdmin($user['user_id'])) {
-                    echo 'Global Platform Scope';
+                if ($isConsolidatedMode) {
+                    echo '<span style="display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:#E0E7FF;color:#3730A3;font-size:10px;font-weight:800;letter-spacing:0.04em;margin-right:6px;">CONSOLIDATED VIEW</span>';
+                    echo htmlspecialchars($activeCustomerName ?: 'Selected Customer');
                 } else {
-                    echo htmlspecialchars($activeCompanyName ?: 'Select Context');
+                    $hasHeaderCustomer = (!empty($activeCustomerId) && $activeCustomerId !== 'ALL' && is_numeric($activeCustomerId));
+                    if ($hasHeaderCustomer && !empty($activeCustomerName) && $activeCustomerName !== 'All Customers') {
+                        if (!empty($activeCompanyName) && $activeCompanyId !== 'ALL' && $activeCompanyName !== 'All Companies') {
+                            echo htmlspecialchars($activeCustomerName . ' · ' . $activeCompanyName);
+                        } else {
+                            echo htmlspecialchars($activeCustomerName);
+                        }
+                    } elseif ($activeCompanyId === 'ALL' && isPlatformAdmin($user['user_id'])) {
+                        echo 'Global Platform Scope';
+                    } else {
+                        echo htmlspecialchars($activeCompanyName ?: 'Select Context');
+                    }
                 }
               ?>
             </span>
             <span class="context-trigger-period-label">
-              <?php echo htmlspecialchars($activePeriodName ?: 'Select Period'); ?>
+              <?php echo $isConsolidatedMode ? 'All Plants · All Periods' : htmlspecialchars($activePeriodName ?: 'Select Period'); ?>
             </span>
           </div>
           <svg class="context-trigger-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -1633,6 +1671,35 @@ if (!function_exists('formatMenuRouteUrl')) {
           </div>
 
           <div class="popover-hierarchy-box">
+            <?php if ($isConsolidatedMode): ?>
+              <div class="popover-hierarchy-row">
+                <span class="popover-h-label">Mode</span>
+                <span class="popover-h-value"><span style="display:inline-flex;padding:2px 7px;border-radius:4px;background:#E0E7FF;color:#3730A3;font-size:10px;font-weight:800;letter-spacing:0.04em;">CONSOLIDATED VIEW</span></span>
+              </div>
+              <div class="popover-hierarchy-row">
+                <span class="popover-h-label">Customer</span>
+                <span class="popover-h-value"><?php echo htmlspecialchars($activeCustomerName ?: 'Selected Customer'); ?></span>
+              </div>
+              <div class="popover-hierarchy-row">
+                <span class="popover-h-label">Companies</span>
+                <span class="popover-h-value">All Authorized (<?php echo count($consolidatedScope['company_ids'] ?? []); ?>)</span>
+              </div>
+              <div class="popover-hierarchy-row">
+                <span class="popover-h-label">Plants</span>
+                <span class="popover-h-value">All Authorized (<?php echo count($consolidatedScope['plant_ids'] ?? []); ?>)</span>
+              </div>
+              <div class="popover-hierarchy-row">
+                <span class="popover-h-label">Periods</span>
+                <span class="popover-h-value">All Available (<?php echo count($consolidatedScope['period_ids'] ?? []); ?>)</span>
+              </div>
+              <a href="<?php echo $baseUrlPrefix; ?>organization-selection.php" class="btn-popover-switch-wizard" title="Return to Available Locations to select an individual plant">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="19" y1="12" x2="5" y2="12"></line>
+                  <polyline points="12 19 5 12 12 5"></polyline>
+                </svg>
+                <span>Return to Available Locations</span>
+              </a>
+            <?php else: ?>
             <?php if (!empty($activeCustomerName) && $activeCustomerName !== 'All Customers'): ?>
               <div class="popover-hierarchy-row">
                 <span class="popover-h-label">Customer</span>
@@ -1673,8 +1740,10 @@ if (!function_exists('formatMenuRouteUrl')) {
               </svg>
               <span>Switch Hierarchy Scope</span>
             </a>
+            <?php endif; ?>
           </div>
 
+          <?php if (!$isConsolidatedMode): ?>
           <div class="popover-period-card">
             <div class="popover-period-header">
               <span class="popover-period-title">Accounting Period</span>
@@ -1718,6 +1787,7 @@ if (!function_exists('formatMenuRouteUrl')) {
               </form>
             </div>
           </div>
+          <?php endif; ?>
         </div>
       </div>
 
@@ -1756,6 +1826,20 @@ if (!function_exists('formatMenuRouteUrl')) {
 
     <!-- DASHBOARD / UPLOAD CENTRE WORKSPACE CONTAINER -->
     <main class="dashboard-container">
+
+      <?php if ($isConsolidatedMode && $currentPage !== 'consolidated-reports'): ?>
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.6rem;padding:0.6rem 1rem;margin-bottom:1rem;border-radius:8px;background:#EEF2FF;border:1px solid #C7D2FE;color:#312E81;font-size:0.8rem;">
+        <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+          <span style="display:inline-flex;padding:2px 7px;border-radius:999px;background:#3730A3;color:#FFFFFF;font-size:0.66rem;font-weight:800;letter-spacing:0.04em;">CONSOLIDATED VIEW</span>
+          <span>Working across <strong>all authorized plants and financial periods</strong> for <strong><?php echo htmlspecialchars($activeCustomerName ?: 'Active Customer'); ?></strong>.</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:0.5rem;">
+          <a href="<?php echo $baseUrlPrefix; ?>consolidated-reports.php" style="color:#3730A3;font-weight:700;text-decoration:none;">Consolidated Dashboard</a>
+          <span style="color:#A5B4FC;">|</span>
+          <a href="<?php echo $baseUrlPrefix; ?>organization-selection.php" style="color:#0070BA;font-weight:700;text-decoration:none;">Select Individual Plant</a>
+        </div>
+      </div>
+      <?php endif; ?>
 
       <!-- HERO WELCOME BANNER (Shown on Dashboard Home) -->
       <?php if ($currentPage === 'dashboard' || $currentPage === 'home'): ?>
@@ -3836,6 +3920,9 @@ if (!function_exists('formatMenuRouteUrl')) {
       <?php elseif ($currentPage === 'product-master'): ?>
         <?php include __DIR__ . '/views/product_master_view.php'; ?>
 
+      <?php elseif ($currentPage === 'raw-material-master'): ?>
+        <?php include __DIR__ . '/views/raw_material_master_view.php'; ?>
+
       <?php elseif ($currentPage === 'tb-mapping'): ?>
         <!-- ============================================================
              TRIAL BALANCE MAPPING INTEGRATION WORKSPACE (PHASE 2)
@@ -3853,6 +3940,18 @@ if (!function_exists('formatMenuRouteUrl')) {
              FLAT BOM MASTER MODULE
              ============================================================ -->
         <?php include __DIR__ . '/views/flat_bom_view.php'; ?>
+
+      <?php elseif ($currentPage === 'consolidated-reports'): ?>
+        <!-- ============================================================
+             CONSOLIDATED REPORTS MODULE (CMA ADMIN)
+             ============================================================ -->
+        <?php include __DIR__ . '/views/consolidated_reports_view.php'; ?>
+
+      <?php elseif ($currentPage === 'standard-cost-data'): ?>
+        <!-- ============================================================
+             STANDARD COST DATA MODULE (CONSOLIDATED MASTER VIEW)
+             ============================================================ -->
+        <?php include __DIR__ . '/views/standard_cost_data_view.php'; ?>
 
       <?php elseif ($currentPage === 'masters'): ?>
         <!-- ============================================================
@@ -14289,6 +14388,9 @@ if (!function_exists('formatMenuRouteUrl')) {
         </script>
 
       <?php else: ?>
+        <?php if ($isConsolidatedMode && canAccessConsolidatedReports($user['user_id'] ?? null)): ?>
+          <?php include __DIR__ . '/views/consolidated_reports_view.php'; ?>
+        <?php else: ?>
         <!-- ============================================================
              DEFAULT DASHBOARD OVERVIEW PAGE MODULE
              ============================================================ -->
@@ -14342,6 +14444,7 @@ if (!function_exists('formatMenuRouteUrl')) {
             <?php endif; ?>
           </div>
         </section>
+        <?php endif; ?>
 
 
         <?php endif; ?>

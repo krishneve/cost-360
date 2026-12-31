@@ -1348,6 +1348,50 @@ if (!function_exists('isPlatformAdmin')) {
 
 
 
+if (!function_exists('canAccessConsolidatedReports')) {
+    /**
+     * Checks whether the user is authorized to access Customer-level Consolidated Reports.
+     * Strictly allows CMA Admin (CMA_ADMIN) and Customer Admin (CUSTOMER_ADMIN) users,
+     * or users explicitly granted the CONSOLIDATED_REPORTS VIEW permission in RBAC.
+     * Deliberately does NOT bypass for Platform Administrators or other roles.
+     */
+    function canAccessConsolidatedReports($userId = null): bool
+    {
+        if ($userId === null) {
+            $userId = $_SESSION['user_id'] ?? null;
+        }
+        $uid = (int)$userId;
+        if ($uid <= 0) {
+            return false;
+        }
+        if (isCmaAdmin($uid)) {
+            return true;
+        }
+        // Check CUSTOMER_ADMIN role explicitly
+        $role = getCurrentUserRole($uid);
+        if ($role) {
+            $roleCode = strtoupper(trim((string)($role['role_code'] ?? '')));
+            $roleName = strtoupper(trim((string)($role['role_name'] ?? '')));
+            if ($roleCode === 'CUSTOMER_ADMIN' || $roleName === 'CUSTOMER ADMINISTRATOR') {
+                return true;
+            }
+        }
+        // Check explicit RBAC permission without Platform Admin wildcard bypass
+        $permissions = getUserAuthorizedPermissions($uid);
+        if (!is_array($permissions) || empty($permissions)) {
+            return false;
+        }
+        foreach ($permissions as $perm) {
+            $menuCode = str_replace(['-', '_', ' ', '/'], '', strtolower(trim((string)($perm['menu_code'] ?? ''))));
+            $permCode = preg_replace('/^can_/', '', strtolower(trim((string)($perm['permission_code'] ?? $perm['action'] ?? ''))));
+            if ($menuCode === 'consolidatedreports' && in_array($permCode, ['view', 'read', 'access', ''], true)) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
 if (!function_exists('isCmaAdmin')) {
 
 
@@ -2868,11 +2912,191 @@ if (!function_exists('userCanAccessPlant')) {
 
 
 
+if (!function_exists('isConsolidatedContext')) {
+    /**
+     * Returns true when the current session is operating in Customer-level
+     * Consolidated Working Context (across all authorized plants and periods).
+     */
+    function isConsolidatedContext(): bool
+    {
+        return strtoupper(trim((string)($_SESSION['context_type'] ?? ''))) === 'CONSOLIDATED';
+    }
+}
+
+if (!function_exists('getConsolidatedScope')) {
+    /**
+     * Returns the active consolidated scope metadata or null when in normal mode.
+     */
+    function getConsolidatedScope(): ?array
+    {
+        if (!isConsolidatedContext()) {
+            return null;
+        }
+        return isset($_SESSION['consolidated_scope']) && is_array($_SESSION['consolidated_scope'])
+            ? $_SESSION['consolidated_scope']
+            : null;
+    }
+}
+
+if (!function_exists('clearConsolidatedContext')) {
+    /**
+     * Exits Consolidated Working Context and restores normal INDIVIDUAL context tracking.
+     */
+    function clearConsolidatedContext(): void
+    {
+        $_SESSION['context_type'] = 'INDIVIDUAL';
+        unset($_SESSION['consolidated_scope']);
+        if (($_SESSION['active_location_type'] ?? '') === 'consolidated') {
+            unset($_SESSION['active_location_type']);
+        }
+        if (($_SESSION['active_plant_id'] ?? '') === 'ALL') {
+            unset($_SESSION['active_plant_id'], $_SESSION['active_plant_code'], $_SESSION['active_plant_name']);
+        }
+        if (($_SESSION['active_period_id'] ?? '') === 'ALL') {
+            unset($_SESSION['active_period_id'], $_SESSION['active_period_code'], $_SESSION['active_period_name'], $_SESSION['active_period_start'], $_SESSION['active_period_end']);
+        }
+    }
+}
+
+if (!function_exists('setConsolidatedContext')) {
+    /**
+     * Establishes a Customer-level Consolidated Working Context covering all
+     * authorized companies, divisions, plants, financial years, and periods for
+     * the specified (or currently active) customer.
+     *
+     * Strictly enforces RBAC (`canAccessConsolidatedReports`) and customer DB access.
+     */
+    function setConsolidatedContext($customerId = null): bool
+    {
+        $userId = (int)($_SESSION['user_id'] ?? 0);
+        if ($userId <= 0 || !canAccessConsolidatedReports($userId)) {
+            return false;
+        }
+
+        if ($customerId === null) {
+            $customerId = isset($_SESSION['active_customer_id']) && is_numeric($_SESSION['active_customer_id'])
+                ? (int)$_SESSION['active_customer_id']
+                : 0;
+        } else {
+            $customerId = (int)$customerId;
+        }
+
+        if ($customerId <= 0 && function_exists('getUserCustomerTenantId')) {
+            $customerId = (int)getUserCustomerTenantId($userId);
+        }
+
+        if ($customerId <= 0 || !userCanAccessCustomerDb($userId, $customerId)) {
+            return false;
+        }
+
+        $pdo = getDbConnection();
+        $custStmt = $pdo->prepare("SELECT customer_id, customer_code, customer_name FROM public.customers WHERE customer_id = :cid LIMIT 1");
+        $custStmt->execute([':cid' => $customerId]);
+        $cust = $custStmt->fetch(PDO::FETCH_ASSOC);
+        if (!$cust) {
+            return false;
+        }
+
+        // Load authorized companies, divisions, and plants belonging to this customer ONLY
+        $orgStmt = $pdo->prepare("
+            SELECT co.company_id, co.company_code,
+                   d.division_id, d.division_code,
+                   p.plant_id, p.plant_code
+            FROM public.companies co
+            LEFT JOIN public.divisions d ON d.company_id = co.company_id
+            LEFT JOIN public.plants p ON p.division_id = d.division_id AND COALESCE(p.status, 'Active') = 'Active'
+            WHERE co.customer_id = :cid AND COALESCE(co.status, 'Active') = 'Active'
+            ORDER BY co.company_id, d.division_id, p.plant_id
+        ");
+        $orgStmt->execute([':cid' => $customerId]);
+        $companyIds = [];
+        $companyCodes = [];
+        $divisionIds = [];
+        $plantIds = [];
+        $plantCodes = [];
+        foreach ($orgStmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            if (!empty($r['company_id'])) {
+                $companyIds[(int)$r['company_id']] = true;
+                if (!empty($r['company_code'])) $companyCodes[(string)$r['company_code']] = true;
+            }
+            if (!empty($r['division_id'])) $divisionIds[(int)$r['division_id']] = true;
+            if (!empty($r['plant_id'])) {
+                $plantIds[(int)$r['plant_id']] = true;
+                if (!empty($r['plant_code'])) $plantCodes[(string)$r['plant_code']] = true;
+            }
+        }
+
+        // Load all available periods and derive Indian FY labels (Apr-Mar)
+        $periodIds = [];
+        $fySet = [];
+        try {
+            $perRows = $pdo->query("SELECT period_id, start_date FROM public.periods ORDER BY COALESCE(start_date, '1900-01-01') ASC, period_id ASC")->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($perRows as $pr) {
+                $periodIds[] = (int)$pr['period_id'];
+                if (!empty($pr['start_date'])) {
+                    $ts = strtotime($pr['start_date']);
+                    if ($ts !== false) {
+                        $yr = (int)date('Y', $ts);
+                        $mo = (int)date('n', $ts);
+                        $sy = ($mo >= 4) ? $yr : ($yr - 1);
+                        $fySet["FY {$sy}-" . substr((string)($sy + 1), -2)] = true;
+                    }
+                }
+            }
+        } catch (Throwable $e) {
+            error_log('setConsolidatedContext periods warning: ' . $e->getMessage());
+        }
+
+        $_SESSION['context_type'] = 'CONSOLIDATED';
+        $_SESSION['active_customer_id'] = (int)$cust['customer_id'];
+        $_SESSION['active_customer_code'] = (string)($cust['customer_code'] ?? '');
+        $_SESSION['active_customer_name'] = (string)($cust['customer_name'] ?? '');
+
+        $_SESSION['active_company_id'] = 'ALL';
+        $_SESSION['active_company_code'] = 'ALL';
+        $_SESSION['active_company_name'] = 'All Companies';
+
+        $_SESSION['active_division_id'] = 'ALL';
+        $_SESSION['active_division_code'] = 'ALL';
+        $_SESSION['active_division_name'] = 'All Divisions';
+
+        $_SESSION['active_location_type'] = 'consolidated';
+        $_SESSION['active_plant_id'] = 'ALL';
+        $_SESSION['active_plant_code'] = 'ALL';
+        $_SESSION['active_plant_name'] = 'All Plants';
+        unset($_SESSION['active_warehouse_id'], $_SESSION['active_warehouse_code'], $_SESSION['active_warehouse_name']);
+
+        $_SESSION['active_period_id'] = 'ALL';
+        $_SESSION['active_period_code'] = 'ALL';
+        $_SESSION['active_period_name'] = 'All Periods';
+        unset($_SESSION['active_period_start'], $_SESSION['active_period_end']);
+
+        $fyList = array_keys($fySet);
+        sort($fyList);
+
+        $_SESSION['consolidated_scope'] = [
+            'customer_id'     => (int)$cust['customer_id'],
+            'context_type'    => 'CONSOLIDATED',
+            'company_ids'     => array_keys($companyIds),
+            'company_codes'   => array_keys($companyCodes),
+            'division_ids'    => array_keys($divisionIds),
+            'plant_ids'       => array_keys($plantIds),
+            'plant_codes'     => array_keys($plantCodes),
+            'financial_years' => $fyList,
+            'period_ids'      => $periodIds,
+        ];
+
+        syncCost360ContextSession();
+        return true;
+    }
+}
+
 if (!function_exists('syncCost360ContextSession')) {
 
     function syncCost360ContextSession()
     {
 
+        $contextType = isConsolidatedContext() ? 'CONSOLIDATED' : 'INDIVIDUAL';
         $locType = $_SESSION['active_location_type'] ?? null;
 
         if (!$locType) {
@@ -2892,6 +3116,10 @@ if (!function_exists('syncCost360ContextSession')) {
 
 
         $_SESSION['cost360_context'] = [
+
+            'context_type' => $contextType,
+
+            'consolidated_scope' => $contextType === 'CONSOLIDATED' ? ($_SESSION['consolidated_scope'] ?? null) : null,
 
             'customer_id' => $_SESSION['active_customer_id'] ?? null,
 
@@ -3661,6 +3889,10 @@ if (!function_exists('setActiveLocation')) {
     function setActiveLocation($locationType, $locationId)
     {
 
+        if ($locationId !== 'ALL') {
+            clearConsolidatedContext();
+        }
+
         $type = strtolower(trim($locationType));
 
         if ($type === 'plant') {
@@ -4352,7 +4584,7 @@ if (!function_exists('getActiveOrganizationContext')) {
     function getActiveOrganizationContext()
     {
 
-        if (!isset($_SESSION['active_company_id'])) {
+        if (!isset($_SESSION['active_company_id']) && !isConsolidatedContext()) {
 
             return null;
 
@@ -4364,11 +4596,15 @@ if (!function_exists('getActiveOrganizationContext')) {
 
 
 
-        $loc = getActiveOperationalLocation();
+        $loc = isConsolidatedContext() ? null : getActiveOperationalLocation();
 
 
 
         return [
+
+            'context_type' => isConsolidatedContext() ? 'CONSOLIDATED' : 'INDIVIDUAL',
+
+            'consolidated_scope' => getConsolidatedScope(),
 
             'customer_id' => $_SESSION['active_customer_id'] ?? null,
 
@@ -7026,6 +7262,7 @@ if (!function_exists('formatMenuRouteUrl')) {
             'master-management/costing-basis' => 'costing-basis.php',
             'master-management/routing' => 'routing-master.php',
             'master-management/flat-bom' => 'flat-bom.php',
+            'costing/standard-cost-data' => 'standard-cost-data.php',
             'pl-groups' => 'pl-groups.php',
             'cost-centers' => 'cost-centers.php',
             'nature-of-expenses' => 'nature-of-expenses.php',
@@ -7036,6 +7273,7 @@ if (!function_exists('formatMenuRouteUrl')) {
             'routing-master' => 'routing-master.php',
             'routing' => 'routing-master.php',
             'flat-bom' => 'flat-bom.php',
+            'standard-cost-data' => 'standard-cost-data.php',
         ];
 
         if (isset($routeMap[$lower])) {
